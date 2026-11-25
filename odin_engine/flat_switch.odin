@@ -40,8 +40,13 @@ flat_switch_expression_safe :: proc(node: ^ast.Node) -> bool {
     if node == nil {
         return true
     }
-    state: Flat_Switch_Expression_State = {valid = true}
-    visitor: ast.Visitor = {visit = visit_flat_switch_expression, data = &state}
+    state: Flat_Switch_Expression_State = {
+        valid = true,
+    }
+    visitor: ast.Visitor = {
+        visit = visit_flat_switch_expression,
+        data = &state,
+    }
     ast.walk(&visitor, node)
     return state.valid
 }

@@ -28,12 +28,17 @@ function sqlite_result_failure(record, source_bytes::Union{Nothing, Int}=nothing
     primary >= 0 && extended >= 0 && (extended & 0xff) == primary ||
         throw(ArgumentError("SQLite failure codes are contradictory"))
     offset = sqlite_field(item, "offset", Union{Nothing, Int})
-    offset === nothing || (!(offset isa Bool) && offset > 0 &&
-        (source_bytes === nothing || offset <= source_bytes + 1)) ||
-        throw(ArgumentError("SQLite failure offset is outside its source"))
+    validate_sqlite_failure_offset(offset, source_bytes)
     message = sqlite_field(item, "message", String)
     isempty(message) && throw(ArgumentError("SQLite failure lacks diagnostic text"))
     return SQLiteValidationFailure(phase, primary, extended, offset, message)
+end
+
+"""Reject offsets outside the requested source or non-integer boolean values."""
+function validate_sqlite_failure_offset(offset, source_bytes)
+    offset === nothing || (!(offset isa Bool) && offset > 0 &&
+        (source_bytes === nothing || offset <= source_bytes + 1)) ||
+        throw(ArgumentError("SQLite failure offset is outside its source"))
 end
 
 """Validate every step against the source snapshot, mode and complete native tail."""
@@ -129,10 +134,7 @@ end
 
 """Reject success-shaped results that contradict transaction or cleanup evidence."""
 function sqlite_case_consistency(result)
-    if !result.finalized || !result.closed
-        result.failure !== nothing && result.failure.phase in ("finalize", "close") ||
-            throw(ArgumentError("SQLite cleanup failure lacks copied diagnostics"))
-    end
+    validate_sqlite_cleanup(result)
     passed = all(step -> step.status == "passed", result.steps) &&
         result.failure === nothing && result.transaction_complete &&
         result.finalized && result.closed
@@ -141,6 +143,14 @@ function sqlite_case_consistency(result)
     !passed && result.failure === nothing &&
         !any(step -> step.failure !== nothing, result.steps) &&
         throw(ArgumentError("SQLite case failed without diagnostic evidence"))
+end
+
+"""Require copied failure details whenever cleanup did not complete."""
+function validate_sqlite_cleanup(result)
+    if !result.finalized || !result.closed
+        result.failure !== nothing && result.failure.phase in ("finalize", "close") ||
+            throw(ArgumentError("SQLite cleanup failure lacks copied diagnostics"))
+    end
 end
 
 """Require declared capability availability or an explicit pre-execution capability failure."""

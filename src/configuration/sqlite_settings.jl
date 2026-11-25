@@ -115,6 +115,16 @@ function validate_sqlite_validation_settings(settings::SQLiteValidationSettings)
         return
     end
     runner = settings.runner
+    validate_sqlite_runner(runner)
+    ids = Set{String}()
+    for case in settings.cases
+        validate_sqlite_identity!(ids, case.id, "case")
+        validate_sqlite_case(case)
+    end
+end
+
+"""Validate provider command, protocol, and timeout without starting a process."""
+function validate_sqlite_runner(runner::SQLiteRunnerSettings)
     isempty(runner.command) && throw(ArgumentError("SQLite runner requires a command"))
     all(argument -> !isempty(argument) && !occursin('\0', argument), runner.command) ||
         throw(ArgumentError("SQLite runner arguments must be nonempty and contain no NUL"))
@@ -125,11 +135,6 @@ function validate_sqlite_validation_settings(settings::SQLiteValidationSettings)
     runner.protocol_version == 1 || throw(ArgumentError(
         "unsupported SQLite runner protocol version: $(runner.protocol_version)"))
     validate_sqlite_timeout(runner.timeout_seconds)
-    ids = Set{String}()
-    for case in settings.cases
-        validate_sqlite_identity!(ids, case.id, "case")
-        validate_sqlite_case(case)
-    end
 end
 
 """Require a finite, positive case budget."""

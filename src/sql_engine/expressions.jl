@@ -82,7 +82,7 @@ end
 
 """Parse a primary expression without treating arbitrary identifier words as keywords."""
 function primary!(parser)
-    if accept!(parser, "+") || accept!(parser, "-") || accept!(parser, "~")
+    if accept_unary_sign!(parser)
         expression!(parser, 8)
     elseif accept!(parser, "NOT")
         expression!(parser, 3)
@@ -92,9 +92,9 @@ function primary!(parser)
         expect!(parser, ")")
     elseif accept!(parser, "CASE")
         case_expression!(parser)
-    elseif at(parser, "CAST") && at(parser, "(", parser.position + 1)
+    elseif at_special_expression(parser, "CAST")
         cast_expression!(parser)
-    elseif at(parser, "RAISE") && at(parser, "(", parser.position + 1)
+    elseif at_special_expression(parser, "RAISE")
         raise_expression!(parser)
     elseif accept!(parser, "(")
         parenthesized_expression!(parser)
@@ -104,6 +104,14 @@ function primary!(parser)
         named_expression!(parser)
     end
 end
+
+"""Consume a unary numeric or bitwise prefix."""
+accept_unary_sign!(parser) =
+    accept!(parser, "+") || accept!(parser, "-") || accept!(parser, "~")
+
+"""Distinguish a special expression form from an ordinary identifier."""
+at_special_expression(parser, name) =
+    at(parser, name) && at(parser, "(", parser.position + 1)
 
 """Recognize trigger RAISE grammar separately from ordinary function-name identifiers."""
 function raise_expression!(parser)
@@ -145,14 +153,19 @@ function named_expression!(parser)
     end
     function_call = at(parser, "(")
     function_call && function_arguments!(parser)
-    if function_call && at(parser, "FILTER") && at(parser, "(", parser.position + 1)
+    function_call && function_modifiers!(parser)
+end
+
+"""Parse aggregate FILTER and reject unsupported window specifications."""
+function function_modifiers!(parser)
+    if at_special_expression(parser, "FILTER")
         expect!(parser, "FILTER")
         expect!(parser, "(")
         expect!(parser, "WHERE")
         expression!(parser)
         expect!(parser, ")")
     end
-    function_call && at(parser, "OVER") &&
+    at(parser, "OVER") &&
         gap(parser, "Window specifications are not structurally supported.")
 end
 

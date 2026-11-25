@@ -446,7 +446,8 @@ function analyze_source_files!(
         elseif endswith(path, ".sql")
             evidence = SQLEngine.analyze(source)
             state.sql_sources[relative_path] = evidence
-            append!(state.diagnostics, SQLEngine.check(relative_path, evidence, configuration))
+            append!(state.diagnostics,
+                SQLEngine.check(relative_path, evidence, configuration))
         end
     end
     record_hlsl_engine_status!(state)
@@ -500,7 +501,8 @@ end
 function record_sql_rule_status!(state)
     for rule in SQLEngine.SQL_RULE_IDS
         status = isempty(state.sql_sources) ? "not-applicable" :
-            all(evidence -> get(evidence.structure.rules, rule, :incomplete) == :evaluated,
+            all(evidence -> get(evidence.structure.rules, rule, :incomplete) ==
+                :evaluated,
                 values(state.sql_sources)) ? "complete" : "incomplete"
         push!(state.engines, EngineStatus("sql-rule:$rule", status,
             status == "incomplete" ? "Required SQL evidence is incomplete." : nothing))
@@ -906,7 +908,8 @@ end
 
 """Return line, function, and struct totals for every discovered source file."""
 function analyze_files(
-    root, files, struct_counts, diagnostics, sql_sources=Dict{String, SQLSourceEvidence}(),
+    root, files, struct_counts, diagnostics,
+    sql_sources=Dict{String, SQLSourceEvidence}(),
     hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}())
     return map(files) do path
         source = read(path, String)
@@ -935,24 +938,12 @@ function analyze_file(
     hlsl::Union{Nothing, HLSLEngine.SourceEvidence}=nothing)
     if language == "hlsl"
         evidence = hlsl === nothing ? HLSLEngine.analyze(source) : hlsl
-        return FileAnalysis(path, language;
-            physical_lines=length(evidence.line_kinds),
-            source_lines=count(!=(:blank), evidence.line_kinds),
-            code_lines=count(==(:code), evidence.line_kinds),
-            comment_lines=count(==(:comment), evidence.line_kinds),
-            blank_lines=count(==(:blank), evidence.line_kinds),
-            struct_count=nothing, parsed=false)
+        return lexical_file_analysis(path, language, evidence, false)
     end
     if language == "sql"
         evidence = sql === nothing ? SQLEngine.analyze(source) : sql
-        return FileAnalysis(path, language;
-            physical_lines=length(evidence.line_kinds),
-            source_lines=count(!=(:blank), evidence.line_kinds),
-            code_lines=count(==(:code), evidence.line_kinds),
-            comment_lines=count(==(:comment), evidence.line_kinds),
-            blank_lines=count(==(:blank), evidence.line_kinds),
-            struct_count=nothing,
-            parsed=evidence.capabilities.query_structure == :complete, sql=evidence)
+        return lexical_file_analysis(path, language, evidence,
+            evidence.capabilities.query_structure == :complete; sql=evidence)
     end
     lines = split(source, '\n'; keepempty=true)
     physical_lines = isempty(source) ? 0 :
@@ -971,6 +962,17 @@ function analyze_file(
         blank_lines=line_counts.blank,
         struct_count,
         parsed)
+end
+
+"""Build file totals from lexical line classifications."""
+function lexical_file_analysis(path, language, evidence, parsed; sql=nothing)
+    return FileAnalysis(path, language;
+        physical_lines=length(evidence.line_kinds),
+        source_lines=count(!=(:blank), evidence.line_kinds),
+        code_lines=count(==(:code), evidence.line_kinds),
+        comment_lines=count(==(:comment), evidence.line_kinds),
+        blank_lines=count(==(:blank), evidence.line_kinds),
+        struct_count=nothing, parsed, sql)
 end
 
 """Return the analyzer language name for one supported source path."""

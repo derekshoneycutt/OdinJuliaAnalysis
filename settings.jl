@@ -155,11 +155,81 @@ AnalysisSettings(
         ],
         ReviewedAllocationPolicy[
             ReviewedAllocationPolicy(
+                "flat-switch-test-arena",
+                "odin_engine/flat_switch_test.odin",
+                "odin_engine_test_flat_switch",
+                :arena,
+                "A test-lifetime arena owns flat-switch fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
                 "analysis-test-metrics-arena",
                 "odin_engine/main_test.odin",
                 "odin_engine_test_procedure_metrics",
                 :arena,
                 "A test-lifetime arena owns parser fixtures and analysis results.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-compound-declaration-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_compound_declarations",
+                :arena,
+                "A test-lifetime arena owns compound-declaration fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-initializer-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_initializers",
+                :arena,
+                "A test-lifetime arena owns initializer fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-case-body-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_case_bodies",
+                :arena,
+                "A test-lifetime arena owns case-body fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-control-body-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_control_bodies",
+                :arena,
+                "A test-lifetime arena owns control-body fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-context-allocator-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_context_allocator_policy",
+                :arena,
+                "A test-lifetime arena owns context-allocator policy fixtures.";
+                operation="arena_init_static",
+                target="arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-test-array-type-alias-arena",
+                "odin_engine/main_test.odin",
+                "odin_engine_test_array_type_aliases",
+                :arena,
+                "A test-lifetime arena owns array-type-alias fixtures.";
                 operation="arena_init_static",
                 target="arena",
                 certainty=:definite,
@@ -432,6 +502,175 @@ AnalysisSettings(
                 operation="make",
                 target="[]File_Summary",
                 allocator_source="analysis_allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "flat-switch-outside-line-growth",
+                "odin_engine/flat_switch.odin",
+                "flat_switch_append_lines",
+                :dynamic_growth,
+                "The analysis allocator owns flat-switch outside-line evidence.";
+                operation="append",
+                target="lines",
+                certainty=:potential,
+                response=Ignore,
+                minimum_matches=2,
+                maximum_matches=2),
+            ReviewedAllocationPolicy(
+                "flat-switch-outside-line-storage",
+                "odin_engine/flat_switch.odin",
+                "flat_switch_evidence",
+                :custom,
+                "Flat-switch outside-line evidence uses the analysis allocator.";
+                operation="make",
+                target="[dynamic]int",
+                allocator_source="data.allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-separator-growth",
+                "odin_engine/main.odin",
+                "append_separator_evidence",
+                :dynamic_growth,
+                "The analysis arena owns separator evidence.";
+                operation="append",
+                target="data.separators^",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-compound-declaration-finding-growth",
+                "odin_engine/main.odin",
+                "check_compound_literal_declaration",
+                :dynamic_growth,
+                "The analysis arena owns compound-declaration findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-line-storage",
+                "odin_engine/main.odin",
+                "initializer_rhs_lines",
+                :custom,
+                "Initializer line evidence uses the analysis allocator.";
+                operation="make",
+                target="[dynamic]int",
+                allocator_source="data.allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-line-growth",
+                "odin_engine/main.odin",
+                "initializer_rhs_lines",
+                :dynamic_growth,
+                "The analysis arena owns initializer line evidence.";
+                operation="append",
+                target="lines",
+                certainty=:potential,
+                response=Ignore,
+                minimum_matches=2,
+                maximum_matches=2),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-field-storage",
+                "odin_engine/main.odin",
+                "collect_initializer_evidence",
+                :custom,
+                "Initializer field evidence uses the analysis allocator.";
+                operation="make",
+                target="[dynamic]Initializer_Field_Evidence",
+                allocator_source="data.allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-field-growth",
+                "odin_engine/main.odin",
+                "collect_initializer_evidence",
+                :dynamic_growth,
+                "The analysis arena owns initializer field evidence.";
+                operation="append",
+                target="evidence.fields",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-evidence-growth",
+                "odin_engine/main.odin",
+                "finish_initializer_evidence",
+                :dynamic_growth,
+                "The analysis arena owns initializer evidence.";
+                operation="append",
+                target="data.initializers",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-initializer-finding-growth",
+                "odin_engine/main.odin",
+                "finish_initializer_evidence",
+                :dynamic_growth,
+                "The analysis arena owns initializer layout findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-context-allocator-finding-growth",
+                "odin_engine/main.odin",
+                "append_context_allocator_finding",
+                :dynamic_growth,
+                "The analysis arena owns context-allocator findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-context-allocator-alias-growth",
+                "odin_engine/main.odin",
+                "check_context_allocator_aliases",
+                :dynamic_growth,
+                "The analysis arena owns context-allocator alias evidence.";
+                operation="append",
+                target="data.context_allocator_aliases^",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-control-body-finding-growth",
+                "odin_engine/main.odin",
+                "check_control_body",
+                :dynamic_growth,
+                "The analysis arena owns control-body findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-case-body-finding-growth",
+                "odin_engine/main.odin",
+                "check_case_body_placement",
+                :dynamic_growth,
+                "The analysis arena owns case-body findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-context-allocator-alias-storage",
+                "odin_engine/main.odin",
+                "check_allocations",
+                :custom,
+                "Context-allocator alias evidence uses the analysis allocator.";
+                operation="make",
+                target="[dynamic]Context_Allocator_Alias",
+                allocator_source="allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-separator-seen-storage",
+                "odin_engine/main.odin",
+                "check_allocations",
+                :custom,
+                "Separator deduplication storage uses the analysis allocator.";
+                operation="make",
+                target="[]bool",
+                allocator_source="allocator",
                 certainty=:definite,
                 response=Ignore),
         ]),

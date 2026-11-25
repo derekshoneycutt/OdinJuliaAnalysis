@@ -94,7 +94,8 @@ function calculate_repository_statistics(
         code_by_language,
         isempty(code_files) ? nothing : calculate_cocomo(code.code_lines),
         isempty(code_files) ? nothing : calculate_locomo(
-            code.code_lines, sum(item -> item.cyclomatic_complexity, code_functions; init=0)),
+            code.code_lines,
+            sum(item -> item.cyclomatic_complexity, code_functions; init=0)),
         source_totals(files), totals_by_language, sql_statistics(files),
         procedural_scope(files))
 end

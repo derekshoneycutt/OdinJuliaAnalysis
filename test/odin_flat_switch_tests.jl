@@ -82,7 +82,8 @@ end
             @test fixture.item.flat_switch_candidate
             @test fixture.item.flat_switch_outside_lines == count
             settings = flat_switch_metrics(; mode)
-            @test OdinJuliaAnalysis.flat_switch_exempt(fixture.item, settings) == (count <= 6)
+            @test OdinJuliaAnalysis.flat_switch_exempt(fixture.item, settings) ==
+                (count <= 6)
             diagnostics = OdinJuliaAnalysis.function_metric_diagnostics(
                 [fixture.item], with_function_metrics(base, settings))
             @test length(diagnostics) == (count <= 6 ? 0 : 2)
@@ -133,10 +134,15 @@ end
         @test !isempty(only(encoded.function_metric_exemptions).reason)
         OdinJuliaAnalysis.write_report(output, exempt, "text"; color=:never)
         @test occursin("Flat-switch policy exempts NLOC and CC", String(take!(output)))
-        OdinJuliaAnalysis.write_markdown_report(output, exempt; comprehensive=true)
-        markdown = String(take!(output))
-        @test occursin("flat-switch NLOC/CC exempt (0 outside lines)", markdown)
-        @test occursin("| Functions within thresholds | 1 |", markdown)
+        for comprehensive in (false, true)
+            OdinJuliaAnalysis.write_markdown_report(output, exempt; comprehensive)
+            markdown = String(take!(output))
+            @test occursin("## Odin Flat-Switch Metric Exemptions", markdown) ==
+                comprehensive
+            @test occursin("flat-switch NLOC/CC exempt (0 outside lines)", markdown) ==
+                comprehensive
+            @test occursin("| Functions within thresholds | 1 |", markdown)
+        end
         stats = OdinJuliaAnalysis.analyze_source_statistics(fixture.path)
         @test only(stats.functions).executable_lines == raw.executable_lines
         @test only(stats.functions).cyclomatic_complexity == raw.cyclomatic_complexity

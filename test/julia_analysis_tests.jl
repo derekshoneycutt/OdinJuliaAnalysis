@@ -163,6 +163,16 @@ end
             value::Int
         end
         Example(value::Int) = Example(value)
+        struct DerivedExample <: ParentType
+            value::Int
+        end
+        function DerivedExample(value::Int)
+            return DerivedExample(value)
+        end
+        mutable struct ParametricExample{T} <: ParentType{T}
+            value::T
+        end
+        ParametricExample(value::T) where T = ParametricExample{T}(value)
         function UtilityFunction()
             return nothing
         end
@@ -240,22 +250,35 @@ end
             constructor_source,
             disabled_constructor_configuration))
     @test [item.subject for item in disabled_constructor_diagnostics] == [
-        "Example", "UtilityFunction"]
+        "Example", "DerivedExample", "ParametricExample", "UtilityFunction"]
 
     cross_file_diagnostics = filter(
         item -> item.rule_id == "JULIA-NAMING",
         OdinJuliaAnalysis.JuliaEngine.check(
             "constructor.jl",
-            "Example(value::Int) = Example(value)",
+            "DerivedExample(value::Int) = DerivedExample(value)",
             constructor_configuration))
     type_declarations = OdinJuliaAnalysis.JuliaEngine.analyze_declarations(
         "type.jl",
-        "struct Example\nvalue::Int\nend")
+        "struct DerivedExample <: ParentType\nvalue::Int\nend")
     OdinJuliaAnalysis.apply_constructor_naming_convention!(
         cross_file_diagnostics,
         type_declarations,
         constructor_configuration)
     @test isempty(cross_file_diagnostics)
+
+    declarations = OdinJuliaAnalysis.JuliaEngine.analyze_declarations(
+        "constructors.jl", constructor_source)
+    @test [item.name for item in declarations if item.kind == "type"] == [
+        "Example", "DerivedExample", "ParametricExample"]
+
+    sqlite_path = joinpath(@__DIR__, "..", "src", "configuration", "sqlite_settings.jl")
+    sqlite_diagnostics = OdinJuliaAnalysis.JuliaEngine.check_naming(
+        sqlite_path, read(sqlite_path, String), constructor_configuration)
+    @test !any(
+        item -> item.operation == "function" &&
+            item.subject in ("SQLiteFileStep", "SQLiteFixtureStep"),
+        sqlite_diagnostics)
 end
 
 @testset "Julia non-const globals" begin

@@ -95,6 +95,20 @@ function validate_settings(
     extensions = validate_extensions(settings.extensions)
     rule_registry, rule_owners = merged_rule_registry(extensions)
     rules = validate_rule_settings(settings.rules, rule_registry)
+    validate_analysis_components(settings, rule_registry)
+    return EffectiveSettings(selected_profile, settings.failure_threshold,
+        settings.thresholds,
+        copy(profiles[selected_profile].enforcement_excludes),
+        rules, settings.naming, settings.jet, settings.odin_build, settings.return_tuples,
+        settings.parameter_counts, settings.function_metrics, settings.architecture,
+        settings.allocations, settings.report, extensions, rule_registry, rule_owners,
+        settings.duplicate_code, settings.resource_lifetime, settings.security,
+        settings.coverage, settings.documentation, settings.call_roots,
+        settings.odin_spacing, settings.sqlite_validation)
+end
+
+"""Validate independent analysis components against the merged rule registry."""
+function validate_analysis_components(settings, rule_registry)
     validate_naming_settings(settings.naming)
     validate_jet_settings(settings.jet)
     validate_odin_build_settings(settings.odin_build)
@@ -112,15 +126,6 @@ function validate_settings(
     validate_sqlite_validation_settings(settings.sqlite_validation)
     validate_allocation_settings(settings.allocations)
     validate_report_settings(settings.report, rule_registry)
-    return EffectiveSettings(selected_profile, settings.failure_threshold,
-        settings.thresholds,
-        copy(profiles[selected_profile].enforcement_excludes),
-        rules, settings.naming, settings.jet, settings.odin_build, settings.return_tuples,
-        settings.parameter_counts, settings.function_metrics, settings.architecture,
-        settings.allocations, settings.report, extensions, rule_registry, rule_owners,
-        settings.duplicate_code, settings.resource_lifetime, settings.security,
-        settings.coverage, settings.documentation, settings.call_roots,
-        settings.odin_spacing, settings.sqlite_validation)
 end
 
 """Validate all independently configurable Odin separator policies."""

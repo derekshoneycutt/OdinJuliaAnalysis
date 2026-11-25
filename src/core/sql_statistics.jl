@@ -26,11 +26,7 @@ end
 function sql_statistics(files)
     sql_files = filter(file -> file.language == "sql", files)
     evidence = [file.sql for file in sql_files if file.sql !== nothing]
-    lexical = !isempty(sql_files) && length(evidence) == length(sql_files) &&
-        all(item -> item.capabilities.lexical_accounting == :complete, evidence)
-    structural = lexical && all(item ->
-        item.capabilities.statement_inventory == :complete &&
-        item.capabilities.query_structure == :complete, evidence)
+    lexical, structural = sql_coverage(sql_files, evidence)
     absent = isempty(sql_files)
     reasons = sql_measurement_reasons(sql_files)
     return SQLStatistics(length(sql_files),
@@ -47,6 +43,16 @@ function sql_statistics(files)
         sql_inventory_count(evidence, :ctes, structural),
         sql_inventory_count(evidence, :binds, lexical),
         sql_inventory_count(evidence, :projections, structural))
+end
+
+"""Determine lexical and structural coverage independently from inventory counts."""
+function sql_coverage(files, evidence)
+    lexical = !isempty(files) && length(evidence) == length(files) &&
+        all(item -> item.capabilities.lexical_accounting == :complete, evidence)
+    structural = lexical && all(item ->
+        item.capabilities.statement_inventory == :complete &&
+        item.capabilities.query_structure == :complete, evidence)
+    return lexical, structural
 end
 
 """Explain missing/incomplete source measurement rather than exposing partial zeros."""
@@ -110,7 +116,8 @@ function sql_statement_statistics(evidence)
         start_line = max(1, searchsortedlast(
             evidence.line_starts, item.span.first_byte))
         end_line = max(1, searchsortedlast(
-            evidence.line_starts, max(item.span.first_byte, item.span.after_last_byte - 1)))
+            evidence.line_starts,
+            max(item.span.first_byte, item.span.after_last_byte - 1)))
         SQLStatementStatistics(string(item.kind), item.span.first_byte,
             item.span.after_last_byte, start_line, end_line, item.parent, item.terminated)
     end

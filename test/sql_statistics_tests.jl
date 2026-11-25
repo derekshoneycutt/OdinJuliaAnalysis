@@ -205,7 +205,8 @@ end
         fun = OdinJuliaAnalysis.FunctionAnalysis("ok.jl", "julia", "f"; start_line=1, end_line=4,
             executable_lines=3, parameter_count=0, cyclomatic_complexity=2,
             cognitive_complexity=0, documented=true)
-        partial = OdinJuliaAnalysis.calculate_repository_statistics([parsed, broken], [fun])
+        partial = OdinJuliaAnalysis.calculate_repository_statistics(
+            [parsed, broken], [fun])
         @test partial.code.complexity_per_code_line == 0.5
         @test partial.metric_scope.status == "incomplete"
         @test partial.metric_scope.complexity_code_lines == 4

@@ -106,6 +106,12 @@ function apply_reviewed_import_policies!(diagnostics, root, files, configuration
                 "Unused import matches multiple reviewed policies: $ids."))
         end
     end
+    append_reviewed_import_count_drift!(drift, policies, match_counts)
+    append!(diagnostics, drift)
+end
+
+"""Report reviewed imports whose match counts no longer satisfy their bounds."""
+function append_reviewed_import_count_drift!(drift, policies, match_counts)
     for (policy, count) in zip(policies, match_counts)
         if count < policy.minimum_matches || count > policy.maximum_matches
             push!(drift, import_policy_drift(
@@ -115,7 +121,6 @@ function apply_reviewed_import_policies!(diagnostics, root, files, configuration
                     "matches, found $count."))
         end
     end
-    append!(diagnostics, drift)
 end
 
 """Return whether one unused-import finding satisfies an exact policy selector."""

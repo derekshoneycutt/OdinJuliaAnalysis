@@ -16,7 +16,6 @@ function parse_statement!(parser, parent)
         consumed_span(parser, start), parent, terminated)
     parser.statement = previous
 end
-
 """Dispatch only supported statement families; unknown SQLite remains a capability gap."""
 function statement_body!(parser)
     enter!(parser)
@@ -32,14 +31,21 @@ function statement_body!(parser)
         update_statement!(parser)
     elseif accept!(parser, "DELETE")
         delete_statement!(parser)
-    elseif accept!(parser, "PRAGMA")
+    else
+        auxiliary_statement!(parser)
+    end
+    parser.depth -= 1
+end
+
+"""Dispatch non-query and non-mutation statement families."""
+function auxiliary_statement!(parser)
+    if accept!(parser, "PRAGMA")
         pragma_statement!(parser)
     elseif accept!(parser, "DROP")
         drop_statement!(parser)
     else
         control_statement!(parser)
     end
-    parser.depth -= 1
 end
 
 """Attach statement-level CTEs to their actual main query without inventing statements."""
@@ -156,8 +162,7 @@ const COLUMN_CONSTRAINTS = Set((
 """Separate declaration identifiers/types from grammar-defined column constraints."""
 function table_element!(parser)
     accept!(parser, "CONSTRAINT") && identifier!(parser)
-    if at(parser, "PRIMARY") || at(parser, "UNIQUE") || at(parser, "CHECK") ||
-        at(parser, "FOREIGN")
+    if table_constraint_start(parser)
         table_constraint!(parser)
         return
     end
@@ -172,6 +177,11 @@ function table_element!(parser)
         column_constraint!(parser)
     end
 end
+
+"""Recognize the start of a table-wide constraint."""
+table_constraint_start(parser) =
+    at(parser, "PRIMARY") || at(parser, "UNIQUE") || at(parser, "CHECK") ||
+    at(parser, "FOREIGN")
 
 """Parse table-wide constraints; expression commas stay within their groups."""
 function table_constraint!(parser)
@@ -199,7 +209,7 @@ function column_constraint!(parser)
         identifier!(parser)
     elseif accept!(parser, "PRIMARY")
         expect!(parser, "KEY")
-        accept!(parser, "ASC") || accept!(parser, "DESC")
+        optional_sort_direction!(parser)
         conflict_clause!(parser)
         accept!(parser, "AUTOINCREMENT")
     elseif accept!(parser, "NOT")
@@ -219,6 +229,9 @@ function column_constraint!(parser)
         generated_constraint!(parser)
     end
 end
+
+"""Consume an optional ascending or descending column modifier."""
+optional_sort_direction!(parser) = accept!(parser, "ASC") || accept!(parser, "DESC")
 
 """Recognize generated expressions without interpreting VIRTUAL module arguments."""
 function generated_constraint!(parser)
@@ -301,6 +314,19 @@ end
 
 """Parse trigger boundaries explicitly; body statements keep parent identities."""
 function trigger_body!(parser)
+    trigger_header!(parser)
+    expect!(parser, "BEGIN")
+    while !at(parser, "END")
+        parser.position < parser.limit || gap(parser, "Unclosed trigger body.")
+        parse_statement!(parser, parser.statement)
+        last(parser.structure.statements).terminated ||
+            gap(parser, "Trigger body statement has no terminator.")
+    end
+    expect!(parser, "END")
+end
+
+"""Consume the trigger timing, event, target and optional predicate."""
+function trigger_header!(parser)
     if accept!(parser, "INSTEAD")
         expect!(parser, "OF")
     else
@@ -323,14 +349,6 @@ function trigger_body!(parser)
         expect!(parser, "ROW")
     end
     accept!(parser, "WHEN") && expression!(parser)
-    expect!(parser, "BEGIN")
-    while !at(parser, "END")
-        parser.position < parser.limit || gap(parser, "Unclosed trigger body.")
-        parse_statement!(parser, parser.statement)
-        last(parser.structure.statements).terminated ||
-            gap(parser, "Trigger body statement has no terminator.")
-    end
-    expect!(parser, "END")
 end
 
 """Parse INSERT/REPLACE and UPSERT/RETURNING without changing bind or projection order."""
@@ -454,17 +472,12 @@ end
 """Recognize transaction/control statements without imposing a rollback wrapper."""
 function control_statement!(parser)
     if accept!(parser, "BEGIN")
-        accept!(parser, "DEFERRED") || accept!(parser, "IMMEDIATE") ||
-            accept!(parser, "EXCLUSIVE")
-        accept!(parser, "TRANSACTION")
+        begin_transaction!(parser)
     elseif accept!(parser, "COMMIT") || accept!(parser, "END")
         accept!(parser, "TRANSACTION")
     elseif accept!(parser, "ROLLBACK")
-        accept!(parser, "TRANSACTION")
-        if accept!(parser, "TO")
-            accept!(parser, "SAVEPOINT")
-            identifier!(parser)
-        end
+        rollback_transaction!(parser)
+
     elseif accept!(parser, "SAVEPOINT") || accept!(parser, "RELEASE")
         accept!(parser, "SAVEPOINT")
         identifier!(parser)
@@ -472,5 +485,21 @@ function control_statement!(parser)
         token_kind(parser) in (:word, :quoted_identifier) && object_name!(parser)
     else
         gap(parser, "Unsupported SQLite statement family.")
+    end
+end
+
+"""Consume optional BEGIN transaction mode and keyword."""
+function begin_transaction!(parser)
+    accept!(parser, "DEFERRED") || accept!(parser, "IMMEDIATE") ||
+        accept!(parser, "EXCLUSIVE")
+    accept!(parser, "TRANSACTION")
+end
+
+"""Consume an optional transaction keyword and rollback-to-savepoint target."""
+function rollback_transaction!(parser)
+    accept!(parser, "TRANSACTION")
+    if accept!(parser, "TO")
+        accept!(parser, "SAVEPOINT")
+        identifier!(parser)
     end
 end

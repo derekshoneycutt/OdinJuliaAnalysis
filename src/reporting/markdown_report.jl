@@ -6,15 +6,13 @@ function write_markdown_report(io::IO, report::AnalysisReport; comprehensive::Bo
     write_markdown_metadata(io, report)
     write_markdown_summary(io, report)
     write_markdown_statistics(io, report.statistics)
-    write_markdown_sqlite_validation(io, report.sqlite_validation)
     write_markdown_thresholds(
         io, report.thresholds, report.parameter_counts, report.function_metrics)
-    write_markdown_flat_switch_exemptions(io, report)
     write_markdown_test_coverage(io, report)
-    write_markdown_odin_builds(io, report)
     write_markdown_allocations(io, report)
     write_markdown_resource_lifetimes(io, report)
     write_markdown_rules(io, report)
+    write_markdown_odin_builds(io, report)
     write_markdown_findings(io, report)
     write_markdown_extensions(io, report)
     write_markdown_security_paths(io, report)
@@ -25,6 +23,8 @@ function write_markdown_report(io::IO, report::AnalysisReport; comprehensive::Bo
     comprehensive || return
     write_markdown_files(io, report)
     write_markdown_sql_files(io, report.files)
+    write_markdown_sqlite_validation(io, report.sqlite_validation)
+    write_markdown_flat_switch_exemptions(io, report)
     write_markdown_dependencies(io, report)
     write_markdown_declarations(io, report)
     write_markdown_import_bindings(io, report)
@@ -608,7 +608,8 @@ function function_status(item, thresholds, parameter_counts, function_metrics)
 end
 
 """Return whether one function exceeds a configured maximum."""
-function exceeds_function_maximum(item, thresholds, parameter_maximum, metrics; exempt=false)
+function exceeds_function_maximum(
+    item, thresholds, parameter_maximum, metrics; exempt=false)
     return !exempt && metrics.enforcement_lines > metrics.lines.fail ||
         item.parameter_count > parameter_maximum ||
         !exempt && item.cyclomatic_complexity > metrics.cyclomatic.fail ||

@@ -372,7 +372,8 @@ end
 """Preserve file constructors from before dedicated SQL evidence was available."""
 function FileAnalysis(
     path, language, metrics...)
-    length(metrics) == 19 || throw(MethodError(FileAnalysis, (path, language, metrics...)))
+    length(metrics) == 19 ||
+        throw(MethodError(FileAnalysis, (path, language, metrics...)))
     return FileAnalysis(path, language, metrics..., nothing)
 end
 

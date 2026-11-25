@@ -5,7 +5,7 @@ mutable struct SQLitePipeCapture
 end
 
 """Drain until EOF; excess output marks the whole protocol incomplete."""
-function sqlite_drain_pipe(pipe, limit, capture)
+function sqlite_drain_pipe!(pipe, limit, capture)
     buffer = Vector{UInt8}(undef, 8192)
     try
         while !eof(pipe)
@@ -57,8 +57,8 @@ end
 function sqlite_capture_process(process, output, errors, timeout)
     out = SQLitePipeCapture(UInt8[], false)
     err = SQLitePipeCapture(UInt8[], false)
-    out_task = @async sqlite_drain_pipe(output, SQLITE_STDOUT_LIMIT, out)
-    err_task = @async sqlite_drain_pipe(errors, SQLITE_STDERR_LIMIT, err)
+    out_task = @async sqlite_drain_pipe!(output, SQLITE_STDOUT_LIMIT, out)
+    err_task = @async sqlite_drain_pipe!(errors, SQLITE_STDERR_LIMIT, err)
     done = timedwait(() -> (process_exited(process) &&
         istaskdone(out_task) && istaskdone(err_task)) || out.overflow || err.overflow,
         timeout; pollint=0.01)
@@ -74,9 +74,15 @@ function sqlite_capture_process(process, output, errors, timeout)
     wait(err_task)
     close(output)
     close(errors)
-    message = timed_out ? "SQLite runner timed out after $timeout seconds." :
-        out.overflow || err.overflow ? "SQLite runner exceeded captured output limits." :
-        process.exitcode != 0 ? "SQLite runner exited with code $(process.exitcode)." : nothing
+    message = sqlite_process_message(process, timed_out, out, err, timeout)
     return (; status=message === nothing ? "complete" : "incomplete",
         stdout=String(out.bytes), stderr=String(err.bytes), message)
+end
+
+"""Explain process failures in timeout, overflow, and exit-status order."""
+function sqlite_process_message(process, timed_out, out, err, timeout)
+    return timed_out ? "SQLite runner timed out after $timeout seconds." :
+        out.overflow || err.overflow ? "SQLite runner exceeded captured output limits." :
+        process.exitcode != 0 ?
+            "SQLite runner exited with code $(process.exitcode)." : nothing
 end

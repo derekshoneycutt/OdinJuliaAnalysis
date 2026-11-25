@@ -115,10 +115,15 @@ function sqlite_validation_message(evidence)
                 "$(step.failure.phase): $(step.failure.message)")
         end
     end
-    if evidence.require_coverage
-        for item in evidence.coverage
-            item.validated || push!(messages, "$(item.path): no successful declared-mode coverage")
-        end
-    end
+    evidence.require_coverage &&
+        append_sqlite_uncovered_messages!(messages, evidence.coverage)
     return isempty(messages) ? nothing : join(messages, "\n")
+end
+
+"""Append missing required coverage without treating declared paths as validated."""
+function append_sqlite_uncovered_messages!(messages, coverage)
+    for item in coverage
+        item.validated || push!(
+            messages, "$(item.path): no successful declared-mode coverage")
+    end
 end

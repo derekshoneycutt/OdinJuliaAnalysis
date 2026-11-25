@@ -429,8 +429,8 @@ HLSL appears in text, JSON, compact/full Markdown, and verification summary tabl
 with explicit lexical-only coverage.
 
 `metric_scope` explicitly records CC coverage and unchanged estimate NLOC inputs.
-SQL, HLSL and Markdown never dilute procedural CC or enter COCOMO/LOCOMO. A nonprocedural or
-empty scope has null procedural metrics and estimates, shown as an em dash in human
+SQL, HLSL and Markdown never dilute procedural CC or enter COCOMO/LOCOMO. A nonprocedural
+or empty scope has null procedural metrics and estimates, shown as an em dash in human
 output. Incomplete SQL measurements include status and located reasons.
 Bodyless Odin foreign procedures declared with `---` remain in interop signature evidence
 but are excluded from function statistics and user-defined procedure rules.

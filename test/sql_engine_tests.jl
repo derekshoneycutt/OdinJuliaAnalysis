@@ -45,6 +45,16 @@ end
                 :bind, :bind, :bind, :bind, :bind, :bind]
         @test last(sql_token_text(evidence)) == raw"$ns::item(tag)"
         @test isempty(engine.analyze(raw"@ns::item(tag) :name(suffix)").issues)
+        for (source, after, valid) in (
+            ("?", 2, true),
+            ("?123x", 5, true),
+            (raw"$::", 4, false),
+            (raw"$name()", 8, true),
+            (raw"$name(tag)x", 11, true),
+            (raw"$name(unclosed", 15, false),
+            (raw"$name(tag more)", 10, false))
+            @test engine.bind_end(codeunits(source), 1) == (after, valid)
+        end
         @test sql_token_text(engine.analyze("a->>'x'||b != c << 1")) ==
             ["a", "->>", "'x'", "||", "b", "!=", "c", "<<", "1"]
         @test sql_token_text(engine.analyze("1.2.3")) == ["1.2", ".3"]
@@ -115,7 +125,8 @@ end
             files, OdinJuliaAnalysis.FunctionAnalysis[])
         @test all(file -> file.language == "sql" && file.parsed, nested)
         @test all(file -> file.sql !== nothing, nested)
-        @test all(file -> isempty(file.functions) && file.struct_count === nothing, nested)
+        @test all(file -> isempty(file.functions) && file.struct_count === nothing,
+            nested)
         @test all(file -> file.code_lines == 3 && file.comment_lines == 1, nested)
         @test all(index -> nested[index].sql === files[index].sql, eachindex(nested))
         @test all(file -> file.physical_lines ==

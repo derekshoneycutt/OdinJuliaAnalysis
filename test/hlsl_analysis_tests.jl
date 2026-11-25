@@ -115,10 +115,12 @@ end
         @test report.files_by_language["hlsl"] == 2
         @test all(file -> file.language == "hlsl" && !file.parsed, report.files)
         @test all(file -> file.struct_count === nothing, report.files)
-        @test all(file -> isempty(file.functions) && isempty(file.declarations), report.files)
+        @test all(file -> isempty(file.functions) && isempty(file.declarations),
+            report.files)
         totals = report.statistics.sources_by_language["hlsl"]
         @test (totals.files, totals.physical_lines, totals.source_lines,
-            totals.code_lines, totals.comment_lines, totals.blank_lines) == (2, 5, 4, 2, 2, 1)
+            totals.code_lines, totals.comment_lines, totals.blank_lines) ==
+                (2, 5, 4, 2, 2, 1)
         @test report.statistics.cocomo === nothing
         @test report.statistics.locomo === nothing
         @test report.statistics.code_by_language["hlsl"].functions === nothing
@@ -148,7 +150,8 @@ end
         end
         for field in fieldnames(OdinJuliaAnalysis.SourceTotals)
             @test getfield(report.statistics.sources, field) ==
-                sum(item -> getfield(item, field), values(report.statistics.sources_by_language))
+                sum(item -> getfield(item, field),
+                    values(report.statistics.sources_by_language))
         end
         write(joinpath(root, "broken.hlsl"), "\n /* unclosed")
         broken = OdinJuliaAnalysis.check_repository(root; configuration)
@@ -171,7 +174,9 @@ end
         end
         @test after.sources.files == before.sources.files + 1
         @test after.sources.code_lines == before.sources.code_lines + 1
-        @test after.metric_scope.complexity_code_lines == before.metric_scope.complexity_code_lines
-        @test after.metric_scope.estimate_code_lines == before.metric_scope.estimate_code_lines
+        @test after.metric_scope.complexity_code_lines ==
+            before.metric_scope.complexity_code_lines
+        @test after.metric_scope.estimate_code_lines ==
+            before.metric_scope.estimate_code_lines
     end
 end

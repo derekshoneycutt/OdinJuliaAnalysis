@@ -25,21 +25,34 @@ end
 function fixture_main()
     request = JSON.parse(read(stdin, String))
     mode = only(ARGS)
-    mode == "timeout" && sleep(10)
-    mode == "crash" && exit(7)
-    mode == "malformed" && return print("{")
-    mode == "truncated" && return print("{\"protocol_version\":1")
-    mode == "stdout-limit" && return print(repeat("x", 3 * 1024 * 1024))
-    mode == "stderr-limit" && print(stderr, repeat("x", 128 * 1024))
-    mode == "stderr" && print(stderr, "bounded fixture diagnostics")
-    mode == "arguments with spaces;not a shell" || mode in (
-        "normal", "stderr", "stderr-limit", "mixed") ||
-        error("unknown fixture mode: $mode")
+    fixture_process_mode(mode) || return
     result = fixture_result(request)
     if mode == "mixed" && startswith(request.case_id, "bad")
         result["steps"][1]["digest"] = repeat("0", 64)
     end
     JSON.print(stdout, result)
+end
+
+"""Exercise configured process failure and output scenarios."""
+function fixture_process_mode(mode)
+    mode == "timeout" && sleep(10)
+    mode == "crash" && exit(7)
+    if mode == "malformed"
+        print("{")
+        return false
+    elseif mode == "truncated"
+        print("{\"protocol_version\":1")
+        return false
+    elseif mode == "stdout-limit"
+        print(repeat("x", 3 * 1024 * 1024))
+        return false
+    end
+    mode == "stderr-limit" && print(stderr, repeat("x", 128 * 1024))
+    mode == "stderr" && print(stderr, "bounded fixture diagnostics")
+    mode == "arguments with spaces;not a shell" || mode in (
+        "normal", "stderr", "stderr-limit", "mixed") ||
+        error("unknown fixture mode: $mode")
+    return true
 end
 
 fixture_main()

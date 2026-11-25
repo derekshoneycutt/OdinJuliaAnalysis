@@ -320,17 +320,7 @@ function write_sqlite_runtime_summary(io, report)
     println(io, "SQLite runtime validation: ", validation.status)
     validation.message === nothing || println(io, "  ", validation.message)
     for case in validation.cases
-        println(io, "  ", case.id, ": ", case.status)
-        case.provider === nothing || println(io, "    Provider: ",
-            case.provider.identity, " ", case.provider.version)
-        case.message === nothing || println(io, "    ", case.message)
-        write_sqlite_failure_summary(io, case.failure)
-        for step in case.steps
-            step.failure === nothing && continue
-            println(io, "    ", step.id, " [", step.source_id, "] (", step.mode, ")")
-            write_sqlite_failure_summary(io, step.failure)
-        end
-        isempty(case.stderr) || println(io, "    Runner stderr: ", case.stderr)
+        write_sqlite_case_summary(io, case)
     end
     println(io, "SQLite validated source coverage: ",
         count(item -> item.validated, validation.coverage), "/", length(validation.coverage))
@@ -340,6 +330,21 @@ function write_sqlite_runtime_summary(io, report)
             ", attempted=", item.attempted, ", prepared=", item.prepared,
             ", executed=", item.executed)
     end
+end
+
+"""Show case identity, provider, failure details, and captured stderr."""
+function write_sqlite_case_summary(io, case)
+    println(io, "  ", case.id, ": ", case.status)
+    case.provider === nothing || println(io, "    Provider: ",
+        case.provider.identity, " ", case.provider.version)
+    case.message === nothing || println(io, "    ", case.message)
+    write_sqlite_failure_summary(io, case.failure)
+    for step in case.steps
+        step.failure === nothing && continue
+        println(io, "    ", step.id, " [", step.source_id, "] (", step.mode, ")")
+        write_sqlite_failure_summary(io, step.failure)
+    end
+    isempty(case.stderr) || println(io, "    Runner stderr: ", case.stderr)
 end
 
 """Surface native SQL failures even when ordinary policy diagnostics are empty."""

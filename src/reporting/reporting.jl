@@ -109,25 +109,7 @@ end
 """Write the human-readable analysis report."""
 function write_text_report(io, report, color, warning_limit, report_limit)
     use_color = color_enabled(io, color)
-    println(io, styled("OdinJuliaAnalysis $(report.tool_version)", "\e[1m", use_color))
-    println(io, "Target:  $(report.root)")
-    println(io, "Profile: $(report.profile)")
-    println(io, "Odin function-line enforcement: ",
-        report.function_metrics.odin_line_count_mode, " (ordinary statistics unchanged)")
-    println(io, "Odin flat-switch NLOC/CC exemption: ",
-        report.function_metrics.odin_flat_switch_enabled ? "enabled" : "disabled",
-        " (outside-line limit: ",
-        report.function_metrics.odin_flat_switch_max_outside_lines, ")")
-    for item in flat_switch_exemptions(report)
-        println(io, "  ", item.path, ":", item.start_line, " ", item.name,
-            ": ", item.reason, " Outside lines: ", item.outside_lines, ".")
-    end
-    println(io, "Files:   $(report.files_analyzed) total " *
-        "($(report.files_by_language["julia"]) Julia, " *
-        "$(report.files_by_language["odin"]) Odin, " *
-        "$(report.files_by_language["markdown"]) Markdown, " *
-        "$(get(report.files_by_language, "sql", 0)) SQLite, " *
-        "$(get(report.files_by_language, "hlsl", 0)) HLSL)")
+    write_report_header(io, report, use_color)
     write_source_totals(io, report.statistics.sources)
     write_hlsl_source_summary(io, report.statistics.sources_by_language["hlsl"])
     write_sql_statistics(io, report.statistics.sql)
@@ -162,6 +144,29 @@ function write_text_report(io, report, color, warning_limit, report_limit)
         status_style(report.exit_code),
         use_color)
     println(io, status)
+end
+
+"""Write the report identity, metric policy, and file inventory."""
+function write_report_header(io, report, use_color)
+    println(io, styled("OdinJuliaAnalysis $(report.tool_version)", "\e[1m", use_color))
+    println(io, "Target:  $(report.root)")
+    println(io, "Profile: $(report.profile)")
+    println(io, "Odin function-line enforcement: ",
+        report.function_metrics.odin_line_count_mode, " (ordinary statistics unchanged)")
+    println(io, "Odin flat-switch NLOC/CC exemption: ",
+        report.function_metrics.odin_flat_switch_enabled ? "enabled" : "disabled",
+        " (outside-line limit: ",
+        report.function_metrics.odin_flat_switch_max_outside_lines, ")")
+    for item in flat_switch_exemptions(report)
+        println(io, "  ", item.path, ":", item.start_line, " ", item.name,
+            ": ", item.reason, " Outside lines: ", item.outside_lines, ".")
+    end
+    println(io, "Files:   $(report.files_analyzed) total " *
+        "($(report.files_by_language["julia"]) Julia, " *
+        "$(report.files_by_language["odin"]) Odin, " *
+        "$(report.files_by_language["markdown"]) Markdown, " *
+        "$(get(report.files_by_language, "sql", 0)) SQLite, " *
+        "$(get(report.files_by_language, "hlsl", 0)) HLSL)")
 end
 
 """Disclose HLSL source sizes without implying compiler or structural validation."""

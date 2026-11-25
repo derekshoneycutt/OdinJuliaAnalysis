@@ -8,6 +8,96 @@
     end
 end
 
+@testset "repository Odin allocation reviews and procedure metrics" begin
+    root = normpath(joinpath(@__DIR__, ".."))
+    paths = [joinpath(root, "odin_engine", file)
+        for file in ("flat_switch.odin", "main.odin")]
+    configuration = OdinJuliaAnalysis.load_settings()
+    analysis = OdinJuliaAnalysis.OdinEngine.analyze(root, paths, configuration)
+    expected_counts = Dict(
+        "flat-switch-outside-line-growth" => 2,
+        "flat-switch-outside-line-storage" => 1,
+        "analysis-separator-growth" => 1,
+        "analysis-compound-declaration-finding-growth" => 1,
+        "analysis-initializer-line-storage" => 1,
+        "analysis-initializer-line-growth" => 2,
+        "analysis-initializer-field-storage" => 1,
+        "analysis-initializer-field-growth" => 1,
+        "analysis-initializer-evidence-growth" => 1,
+        "analysis-initializer-finding-growth" => 1,
+        "analysis-context-allocator-finding-growth" => 1,
+        "analysis-context-allocator-alias-growth" => 1,
+        "analysis-control-body-finding-growth" => 1,
+        "analysis-case-body-finding-growth" => 1,
+        "analysis-context-allocator-alias-storage" => 1,
+        "analysis-separator-seen-storage" => 1)
+    for (id, count) in expected_counts
+        matches = filter(item -> item.reviewed_policy_id == id, analysis.diagnostics)
+        @test length(matches) == count
+        @test all(item -> item.response == Ignore, matches)
+    end
+    @test !any(item -> item.rule_id == "ODIN-ALLOCATION-POLICY-DRIFT",
+        analysis.diagnostics)
+    names = (
+        "collect_typed_value_spacing",
+        "collect_typed_initializer_spacing",
+        "append_value_declaration_symbols",
+        "append_declared_value_symbol",
+        "check_context_allocator_assignments",
+        "mark_context_allocator_restored",
+        "check_context_allocator_assignment")
+    for name in names
+        procedure = only(filter(item -> item.name == name, analysis.functions))
+        @test procedure.executable_lines <=
+            configuration.function_metrics.odin_lines.report
+        @test procedure.cyclomatic_complexity <=
+            configuration.function_metrics.odin_cyclomatic.report
+    end
+end
+
+@testset "repository report-level metric regressions" begin
+    root = normpath(joinpath(@__DIR__, ".."))
+    configuration = OdinJuliaAnalysis.load_settings()
+    targets = Dict(
+        "src/OdinJuliaAnalysis.jl" => ["analyze_file"],
+        "src/analysis/unused_imports.jl" => ["apply_reviewed_import_policies!"],
+        "src/configuration/settings_loader.jl" => ["validate_settings"],
+        "src/configuration/sqlite_settings.jl" => ["validate_sqlite_validation_settings"],
+        "src/core/sql_statistics.jl" => ["sql_statistics"],
+        "src/sql_engine/SQLEngine.jl" => [
+            "numeric_end", "scan_unquoted_token", "link_delimiters", "classify_lines", "lex"],
+        "src/sql_engine/expressions.jl" => ["primary!", "named_expression!"],
+        "src/sql_engine/statements.jl" => [
+            "statement_body!", "table_element!", "column_constraint!",
+            "trigger_body!", "control_statement!"],
+        "src/sql_validation/process.jl" => ["sqlite_capture_process"],
+        "src/sql_validation/result.jl" => [
+            "sqlite_result_failure", "sqlite_case_consistency"],
+        "src/sql_validation/validation.jl" => ["sqlite_validation_message"],
+        "test/fixtures/sqlite_protocol_runner.jl" => ["fixture_main"],
+        "tools/Verification.jl" => ["write_sqlite_runtime_summary"])
+    for (path, names) in targets
+        source = read(joinpath(root, path), String)
+        functions = OdinJuliaAnalysis.JuliaEngine.analyze_functions(path, source)
+        for name in names
+            item = only(filter(item -> item.name == name, functions))
+            @test item.executable_lines <=
+                configuration.function_metrics.julia_lines.report
+            @test item.cyclomatic_complexity <=
+                configuration.function_metrics.julia_cyclomatic.report
+        end
+    end
+    path = joinpath(root, "odin_engine", "main_test.odin")
+    analysis = OdinJuliaAnalysis.OdinEngine.analyze_metrics(root, [path])
+    for name in (
+        "odin_engine_test_control_bodies",
+        "verify_context_allocator_relay_findings",
+        "odin_engine_test_array_type_aliases")
+        item = only(filter(item -> item.name == name, analysis.functions))
+        @test item.executable_lines <= configuration.function_metrics.odin_lines.report
+    end
+end
+
 @testset "Odin procedure documentation" begin
     mktempdir() do root
         path = joinpath(root, "documentation.odin")

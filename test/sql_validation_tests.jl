@@ -191,9 +191,10 @@ end
             output = IOBuffer()
             engine.write_markdown_report(output, report; comprehensive)
             text = String(take!(output))
-            @test occursin("SQLite Runtime Validation", text)
-            @test occursin("protocol-test-fixture", text)
-            @test occursin("| query.sql | true | true | true | false | true |", text)
+            @test occursin("## SQLite Runtime Validation", text) == comprehensive
+            @test occursin("protocol-test-fixture", text) == comprehensive
+            @test occursin("| query.sql | true | true | true | false | true |", text) ==
+                comprehensive
         end
         empty_cases = SQLiteValidationSettings(;
             runner=sqlite_fixture_runner(), require_coverage=true)

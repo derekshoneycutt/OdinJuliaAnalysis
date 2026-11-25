@@ -158,7 +158,9 @@ function declaration_identifier_node(node)
     while true
         kind = Symbol(JuliaSyntax.kind(candidate))
         kind == :Identifier && return candidate
-        kind in (:where, :(::), :curly, :(=), :call) || return nothing
+        kind in (:where, :(::), :curly, :(=), :call) ||
+            (kind == :(<:) && Symbol(JuliaSyntax.kind(node)) == :struct) ||
+            return nothing
         nested = something(JuliaSyntax.children(candidate), ())
         isempty(nested) && return nothing
         candidate = first(nested)

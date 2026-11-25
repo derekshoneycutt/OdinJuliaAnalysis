@@ -18,7 +18,7 @@ odin_engine_test_flat_switch :: proc(t: ^testing.T) {
     }
     defer vmem.arena_destroy(&arena)
     allocator := vmem.arena_allocator(&arena)
-    cases := []struct {body: string, eligible: bool, outside: int}{
+    cases: []struct {body: string, eligible: bool, outside: int} = {
         {"switch x {\ncase 1:\nreturn 1\ncase:\nreturn 0\n}", true, 0},
         {"#partial switch x {\ncase 1:\nreturn 1\n}", true, 0},
         {"switch x in y {\ncase int:\nreturn x\ncase:\nreturn 0\n}", true, 0},
@@ -46,7 +46,7 @@ verify_flat_switch_fixture :: proc(
     allocator: runtime.Allocator) {
     source := strings.concatenate(
         {"package fixture\nsample :: proc() {\n", body, "\n}\n"}, allocator)
-    newlines := []string{"\n", "\r\n"}
+    newlines: []string = {"\n", "\r\n"}
     for newline in newlines {
         converted, _ := strings.replace_all(source, "\n", newline, allocator)
         fixture := write_analysis_test_fixture(t, converted, allocator)

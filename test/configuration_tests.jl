@@ -280,15 +280,16 @@ end
     effective_spacing = OdinJuliaAnalysis.validate_settings(custom_settings)
     @test effective_spacing.odin_spacing == custom_spacing
     @test with_rules(effective_spacing, Dict()).odin_spacing == custom_spacing
+    historical_names = (:odin_spacing, :sqlite_validation)
     historical_settings = AnalysisSettings(
         (getfield(custom_settings, name) for name in
-            fieldnames(AnalysisSettings) if name ∉ (:odin_spacing, :sqlite_validation))...)
+            fieldnames(AnalysisSettings) if name ∉ historical_names)...)
     @test OdinJuliaAnalysis.validate_settings(
         historical_settings).odin_spacing == default_odin_spacing_settings()
     historical_effective = OdinJuliaAnalysis.EffectiveSettings(
         (getfield(effective_spacing, name) for name in
             fieldnames(OdinJuliaAnalysis.EffectiveSettings)
-            if name ∉ (:odin_spacing, :sqlite_validation))...)
+            if name ∉ historical_names)...)
     @test historical_effective.odin_spacing == default_odin_spacing_settings()
     @test_throws ArgumentError HorizontalSpacing(-1)
     @test_throws ArgumentError HorizontalSpacing(true)
@@ -350,7 +351,14 @@ end
     @test isempty(configuration.allocations.response_overrides)
     @test [policy.id
         for policy in configuration.allocations.reviewed_policies] == [
+        "flat-switch-test-arena",
         "analysis-test-metrics-arena",
+        "analysis-test-compound-declaration-arena",
+        "analysis-test-initializer-arena",
+        "analysis-test-case-body-arena",
+        "analysis-test-control-body-arena",
+        "analysis-test-context-allocator-arena",
+        "analysis-test-array-type-alias-arena",
         "analysis-test-allocation-arena",
         "analysis-test-syntax-arena",
         "analysis-test-separator-arena",
@@ -377,6 +385,22 @@ end
         "analysis-parenthesis-frame-growth",
         "analysis-file-inventory-storage",
         "analysis-summary-storage",
+        "flat-switch-outside-line-growth",
+        "flat-switch-outside-line-storage",
+        "analysis-separator-growth",
+        "analysis-compound-declaration-finding-growth",
+        "analysis-initializer-line-storage",
+        "analysis-initializer-line-growth",
+        "analysis-initializer-field-storage",
+        "analysis-initializer-field-growth",
+        "analysis-initializer-evidence-growth",
+        "analysis-initializer-finding-growth",
+        "analysis-context-allocator-finding-growth",
+        "analysis-context-allocator-alias-growth",
+        "analysis-control-body-finding-growth",
+        "analysis-case-body-finding-growth",
+        "analysis-context-allocator-alias-storage",
+        "analysis-separator-seen-storage",
     ]
     ignored_response = ReviewedAllocationPolicy(
         "ignored-response",

@@ -280,7 +280,10 @@ token_index_at_or_after :: proc(
 
 // Count ASCII spaces and identify horizontal-only source bytes in one token gap.
 separator_gap :: proc(source: string, start, end: int) -> Separator_Gap {
-    gap: Separator_Gap = {horizontal_only = true, ascii_spaces = true}
+    gap: Separator_Gap = {
+        horizontal_only = true,
+        ascii_spaces = true,
+    }
     for index in max(start, 0)..<min(end, len(source)) {
         character := source[index]
         if character == ' ' {
@@ -326,7 +329,11 @@ find_composite_token :: proc(
             continue
         }
         if data.tokens[second].kind == trailing_kind {
-            return Token_Pair{first = index, last = second, found = true}
+            return Token_Pair{
+                first = index,
+                last = second,
+                found = true,
+            }
         }
     }
     return {}
@@ -491,25 +498,44 @@ collect_typed_value_spacing :: proc(
         data, last_name.end.offset, declaration.type.pos.offset, .Colon)
     append_separator_evidence(
         data,
-        Token_Pair{first = colon, last = colon, found = true},
+        Token_Pair{
+            first = colon,
+            last = colon,
+            found = true,
+        },
         Separator_Options{"colon", "typed declaration", false})
     if len(declaration.values) == 0 {
         return
     }
+    collect_typed_initializer_spacing(data, declaration)
+}
+
+// Collect the separator between a declared type and its initializer.
+collect_typed_initializer_spacing :: proc(
+    data: ^Analysis_Visitor_Data,
+    declaration: ^ast.Value_Decl) {
     value := declaration.values[0]
     if declaration.is_mutable {
         equal := find_token_kind(
             data, declaration.type.end.offset, value.pos.offset, .Eq)
         append_separator_evidence(
             data,
-            Token_Pair{first = equal, last = equal, found = true},
+            Token_Pair{
+                first = equal,
+                last = equal,
+                found = true,
+            },
             Separator_Options{"equals", "typed initializer", false})
     } else {
         value_colon := find_token_kind(
             data, declaration.type.end.offset, value.pos.offset, .Colon)
         append_separator_evidence(
             data,
-            Token_Pair{first = value_colon, last = value_colon, found = true},
+            Token_Pair{
+                first = value_colon,
+                last = value_colon,
+                found = true,
+            },
             Separator_Options{"constant", "typed constant value", false})
     }
 }
@@ -539,7 +565,11 @@ collect_field_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
             data, last_name.end.offset, field.type.pos.offset, .Colon)
         append_separator_evidence(
             data,
-            Token_Pair{first = colon, last = colon, found = true},
+            Token_Pair{
+                first = colon,
+                last = colon,
+                found = true,
+            },
             Separator_Options{"colon", "field declaration", false})
     }
     if field.default_value != nil && len(field.names) > 0 {
@@ -557,7 +587,11 @@ collect_field_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
             data, start, field.default_value.pos.offset, .Eq)
         append_separator_evidence(
             data,
-            Token_Pair{first = equal, last = equal, found = true},
+            Token_Pair{
+                first = equal,
+                last = equal,
+                found = true,
+            },
             Separator_Options{"equals", "field default", false})
     }
 }
@@ -575,7 +609,11 @@ collect_field_value_spacing :: proc(
     if separator >= 0 && data.tokens[separator].kind == .Eq {
         append_separator_evidence(
             data,
-            Token_Pair{first = separator, last = separator, found = true},
+            Token_Pair{
+                first = separator,
+                last = separator,
+                found = true,
+            },
             Separator_Options{"equals", separator_context, false})
     }
 }
@@ -829,7 +867,11 @@ collect_assignment_spacing :: proc(
     index := token_index_at(data.tokens, assignment.op.pos.offset)
     append_separator_evidence(
         data,
-        Token_Pair{first = index, last = index, found = true},
+        Token_Pair{
+            first = index,
+            last = index,
+            found = true,
+        },
         Separator_Options{"equals", "assignment", false})
 }
 
@@ -899,36 +941,52 @@ append_value_declaration_symbols :: proc(
     data: ^Analysis_Visitor_Data,
     declaration: ^ast.Value_Decl) {
     is_rodata := has_attribute(declaration, "rodata")
-    options: Declaration_Symbol_Options = {is_rodata = is_rodata}
+    options: Declaration_Symbol_Options = {
+        is_rodata = is_rodata,
+    }
     for name, index in declaration.names {
         if index >= len(declaration.values) {
             kind := "constant" if !declaration.is_mutable else "variable"
             append_symbol(data, name, kind, options)
             continue
         }
-        value := unwrap_helper_type(ast.unparen_expr(declaration.values[index]))
-        #partial switch typed_value in value.derived {
-        case ^ast.Proc_Lit:
-            if typed_value.body == nil {
-                continue
-            }
-            append_symbol(data, name, "procedure", {is_rodata = is_rodata,
-                is_init = has_attribute(declaration, "init")})
-            append_field_symbols(data, typed_value.type.params, "parameter")
-        case ^ast.Proc_Group:
-            append_symbol(data, name, "procedure", options)
-        case ^ast.Struct_Type:
-            append_symbol(data, name, "type", {
-                is_struct = true, is_rodata = is_rodata})
-            append_field_symbols(data, typed_value.fields, "field")
-        case ^ast.Enum_Type:
-            append_enum_symbols(data, name, typed_value, options)
-        case ^ast.Union_Type, ^ast.Distinct_Type, ^ast.Bit_Set_Type:
-            append_symbol(data, name, "type", options)
-        case:
-            append_symbol(data, name,
-                value_declaration_kind(declaration, value), options)
+        append_declared_value_symbol(
+            data, declaration, name, declaration.values[index], options)
+    }
+}
+
+// Record symbols for a value and any parser-backed nested members.
+append_declared_value_symbol :: proc(
+    data: ^Analysis_Visitor_Data,
+    declaration: ^ast.Value_Decl,
+    name, expression: ^ast.Expr,
+    options: Declaration_Symbol_Options) {
+    value := unwrap_helper_type(ast.unparen_expr(expression))
+    #partial switch typed_value in value.derived {
+    case ^ast.Proc_Lit:
+        if typed_value.body == nil {
+            return
         }
+        append_symbol(data, name, "procedure", {
+            is_rodata = options.is_rodata,
+            is_init = has_attribute(declaration, "init"),
+        })
+        append_field_symbols(data, typed_value.type.params, "parameter")
+    case ^ast.Proc_Group:
+        append_symbol(data, name, "procedure", options)
+    case ^ast.Struct_Type:
+        append_symbol(data, name, "type", {
+            is_struct = true,
+            is_rodata = options.is_rodata,
+        })
+        append_field_symbols(data, typed_value.fields, "field")
+    case ^ast.Enum_Type:
+        append_enum_symbols(data, name, typed_value, options)
+    case ^ast.Union_Type, ^ast.Distinct_Type, ^ast.Bit_Set_Type:
+        append_symbol(data, name, "type", options)
+    case:
+        append_symbol(data, name,
+            value_declaration_kind(declaration, value), options)
     }
 }
 
@@ -1363,45 +1421,51 @@ check_context_allocator_assignments :: proc(
     statement: ^ast.Assign_Stmt) {
     pair_count := min(len(statement.lhs), len(statement.rhs))
     for index in 0..<pair_count {
-        if is_context_allocator(statement.lhs[index]) {
-            restored_name, restored := identifier_name(statement.rhs[index])
-            if restored {
-                procedure := containing_procedure(
-                    data, statement.rhs[index].pos.offset)
-                for &alias in data.context_allocator_aliases^ {
-                    if alias.name == restored_name && alias.procedure == procedure {
-                        alias.restored = true
-                    }
-                }
-            }
-        }
-        value := statement.rhs[index]
-        if !is_context_allocator(value) {
-            continue
-        }
         lhs := statement.lhs[index]
+        value := statement.rhs[index]
         if is_context_allocator(lhs) {
-            continue
+            mark_context_allocator_restored(data, value)
+        } else if is_context_allocator(value) {
+            check_context_allocator_assignment(data, lhs, value)
         }
-        target := expression_source(data.source, lhs)
-        operation := "allocator-alias"
-        if _, is_selector := ast.unparen_expr(lhs).derived.(^ast.Selector_Expr);
-            is_selector {
-            operation = "allocator-store"
-        } else if name, named := identifier_name(lhs);
-            named && has_allocator_name(name) {
-            operation = "allocator-fallback"
-            target = name
-        }
-        message := "Do not retain or relay context.allocator; select the actual owner allocator."
-        if operation == "allocator-store" {
-            message = "Do not store context.allocator in a field; store the actual owner allocator."
-        } else if operation == "allocator-fallback" {
-            message = "Do not replace missing or invalid owner allocator state with context.allocator."
-        }
-        append_context_allocator_finding(
-            data, value, operation, target, message)
     }
+}
+
+// Mark an alias restored only within the procedure that saved it.
+mark_context_allocator_restored :: proc(
+    data: ^Analysis_Visitor_Data, value: ^ast.Expr) {
+    restored_name, restored := identifier_name(value)
+    if !restored {
+        return
+    }
+    procedure := containing_procedure(data, value.pos.offset)
+    for &alias in data.context_allocator_aliases^ {
+        if alias.name == restored_name && alias.procedure == procedure {
+            alias.restored = true
+        }
+    }
+}
+
+// Classify a context allocator assigned to a non-context destination.
+check_context_allocator_assignment :: proc(
+    data: ^Analysis_Visitor_Data, lhs, value: ^ast.Expr) {
+    target := expression_source(data.source, lhs)
+    operation := "allocator-alias"
+    if _, is_selector := ast.unparen_expr(lhs).derived.(^ast.Selector_Expr);
+        is_selector {
+        operation = "allocator-store"
+    } else if name, named := identifier_name(lhs);
+        named && has_allocator_name(name) {
+        operation = "allocator-fallback"
+        target = name
+    }
+    message := "Do not retain or relay context.allocator; select the actual owner allocator."
+    if operation == "allocator-store" {
+        message = "Do not store context.allocator in a field; store the actual owner allocator."
+    } else if operation == "allocator-fallback" {
+        message = "Do not replace missing or invalid owner allocator state with context.allocator."
+    }
+    append_context_allocator_finding(data, value, operation, target, message)
 }
 
 // Reject storing context.allocator in an allocator-named struct field.
@@ -1931,39 +1995,24 @@ check_control_bodies :: proc(data: ^Analysis_Visitor_Data, node: ^ast.Node) {
     }
 }
 
-// Inspect declarations, decisions, and calls during an analysis AST walk.
-visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
-    if node == nil {
-        return visitor
+// Collect the evidence associated with one value declaration.
+visit_value_declaration :: proc(
+    data: ^Analysis_Visitor_Data, declaration: ^ast.Value_Decl) {
+    register_procedure_scopes(data, declaration)
+    collect_value_declaration_spacing(data, declaration)
+    check_compound_literal_declaration(data, declaration)
+    if !is_test_source(data.path) {
+        check_context_allocator_defaults(data, declaration)
+        check_context_allocator_aliases(data, declaration)
     }
-    data := (^Analysis_Visitor_Data)(visitor.data)
-    check_control_bodies(data, node)
-    if declaration, is_declaration := node.derived.(^ast.Value_Decl); is_declaration {
-        register_procedure_scopes(data, declaration)
-        collect_value_declaration_spacing(data, declaration)
-        check_compound_literal_declaration(data, declaration)
-        if !is_test_source(data.path) {
-            check_context_allocator_defaults(data, declaration)
-            check_context_allocator_aliases(data, declaration)
-        }
-        check_procedure_documentation(data, declaration)
-        check_nonconst_global(data, declaration)
-        append_value_declaration_symbols(data, declaration)
-            append_interop_signature(data, declaration)
-        return visitor
-    }
-    if import_declaration, is_import := node.derived.(^ast.Import_Decl); is_import {
-        append_import_symbol(data, import_declaration)
-        append_import_edge(data, import_declaration)
-        return visitor
-    }
-    if field, is_field := node.derived.(^ast.Field); is_field {
-        collect_field_spacing(data, field)
-    }
-    if identifier, is_identifier := node.derived.(^ast.Ident); is_identifier {
-        append_reference(data, identifier)
-        return visitor
-    }
+    check_procedure_documentation(data, declaration)
+    check_nonconst_global(data, declaration)
+    append_value_declaration_symbols(data, declaration)
+    append_interop_signature(data, declaration)
+}
+
+// Collect decision, assignment, and compound literal evidence.
+visit_allocation_expressions :: proc(data: ^Analysis_Visitor_Data, node: ^ast.Node) {
     #partial switch _ in node.derived {
     case ^ast.If_Stmt, ^ast.For_Stmt, ^ast.Range_Stmt, ^ast.Case_Clause:
         record_decision(data, node)
@@ -1983,6 +2032,32 @@ visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visito
             }
         }
     }
+}
+
+// Inspect declarations, decisions, and calls during an analysis AST walk.
+visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
+    if node == nil {
+        return visitor
+    }
+    data := (^Analysis_Visitor_Data)(visitor.data)
+    check_control_bodies(data, node)
+    if declaration, is_declaration := node.derived.(^ast.Value_Decl); is_declaration {
+        visit_value_declaration(data, declaration)
+        return visitor
+    }
+    if import_declaration, is_import := node.derived.(^ast.Import_Decl); is_import {
+        append_import_symbol(data, import_declaration)
+        append_import_edge(data, import_declaration)
+        return visitor
+    }
+    if field, is_field := node.derived.(^ast.Field); is_field {
+        collect_field_spacing(data, field)
+    }
+    if identifier, is_identifier := node.derived.(^ast.Ident); is_identifier {
+        append_reference(data, identifier)
+        return visitor
+    }
+    visit_allocation_expressions(data, node)
     if call, is_call := node.derived.(^ast.Call_Expr); is_call {
         collect_call_argument_spacing(data, call)
         append_call_edge(data, call)

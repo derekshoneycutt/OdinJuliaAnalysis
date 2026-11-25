@@ -378,6 +378,11 @@ odin_engine_test_control_bodies :: proc(t: ^testing.T) {
     summary := analyze_file(fixture.path, allocator)
     testing.expect(t, summary.parsed)
     testing.expect_value(t, summary.syntax_errors, 0)
+    verify_control_body_findings(t, &summary)
+}
+
+// Verify the positions of all control body findings.
+verify_control_body_findings :: proc(t: ^testing.T, summary: ^File_Summary) {
     expected_lines: [4]int = {3, 3, 4, 5}
     expected_columns: [4]int = {13, 21, 9, 25}
     count := 0
@@ -478,11 +483,16 @@ write_analysis_test_fixture :: proc(
     path, path_error := filepath.join({directory, "fixture.odin"}, allocator)
     testing.expect(t, path_error == nil)
     if path_error != nil {
-        return {directory = directory}
+        return {
+            directory = directory,
+        }
     }
     write_error := os.write_entire_file(path, source)
     testing.expect(t, write_error == nil)
-    return {directory = directory, path = path}
+    return {
+        directory = directory,
+        path = path,
+    }
 }
 
 // Verify valid instrumentation, aliases, call forms, defaults, and API boundaries.
@@ -505,6 +515,11 @@ verify_context_allocator_relay_findings :: proc(
     _, retained_alias_found := find_context_allocator_finding(
         summary, "allocator-alias", "retained_allocator")
     testing.expect(t, retained_alias_found)
+    verify_context_allocator_pass_findings(t, summary)
+}
+
+// Verify the locations of positional, named and third-party allocator relays.
+verify_context_allocator_pass_findings :: proc(t: ^testing.T, summary: ^File_Summary) {
     positional, positional_found := find_context_allocator_finding(
         summary, "allocator-pass", "external_allocator_api", 19)
     testing.expect(t, positional_found)
@@ -754,18 +769,23 @@ mutable_color := color.Color_RGBA8
     summary := analyze_file(fixture.path, context.allocator)
     testing.expect(t, summary.parsed)
     testing.expect_value(t, summary.syntax_errors, 0)
+    verify_array_type_alias_symbols(t, &summary)
+}
+
+// Verify type aliases and value declarations remain distinct.
+verify_array_type_alias_symbols :: proc(t: ^testing.T, summary: ^File_Summary) {
     type_names: []string = {"Color_RGBA8", "Local_Color", "Particle_Color",
         "Wrapped_Color", "Alias_Color"}
     for name in type_names {
-        _, found := find_test_symbol(&summary, name, "type")
+        _, found := find_test_symbol(summary, name, "type")
         testing.expect(t, found, name)
     }
     constant_names: []string = {"ARRAY_VALUES", "FORWARDED_CONSTANT"}
     for name in constant_names {
-        _, found := find_test_symbol(&summary, name, "constant")
+        _, found := find_test_symbol(summary, name, "constant")
         testing.expect(t, found, name)
     }
-    _, found := find_test_symbol(&summary, "mutable_color", "variable")
+    _, found := find_test_symbol(summary, "mutable_color", "variable")
     testing.expect(t, found)
 }
 

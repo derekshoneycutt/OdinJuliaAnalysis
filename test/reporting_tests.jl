@@ -306,12 +306,16 @@ end
         @test rule.findings == 1
 
         output = IOBuffer()
-        OdinJuliaAnalysis.write_markdown_report(output, report)
-        report_text = String(take!(output))
-        @test occursin("## Analytical Odin Builds", report_text)
-        @test occursin("### `missing`", report_text)
-        @test occursin("| Status | FAILED |", report_text)
-        @test occursin("#### Standard Error", report_text)
+        for comprehensive in (false, true)
+            OdinJuliaAnalysis.write_markdown_report(output, report; comprehensive)
+            report_text = String(take!(output))
+            @test occursin("## Analytical Odin Builds", report_text)
+            @test occursin("### `missing`", report_text)
+            @test occursin("| Status | FAILED |", report_text)
+            @test occursin("#### Standard Error", report_text)
+            @test first(findfirst("## Rule Coverage", report_text)) <
+                first(findfirst("## Analytical Odin Builds", report_text))
+        end
 
         rules = Dict(
             "ODIN-BUILD-FAILED" => RuleSetting(
