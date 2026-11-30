@@ -18,7 +18,7 @@ visit_flat_switch_expression :: proc(
         return nil
     case ^ast.Bad_Expr, ^ast.Ternary_If_Expr, ^ast.Ternary_When_Expr,
          ^ast.Or_Else_Expr, ^ast.Or_Return_Expr, ^ast.Or_Branch_Expr,
-         ^ast.Inline_Asm_Expr:
+         ^ast.Asm_Template:
         state.valid = false
         return nil
     case ^ast.Binary_Expr:
