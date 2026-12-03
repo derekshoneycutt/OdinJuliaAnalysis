@@ -25,10 +25,6 @@ const RULE_REGISTRY = Dict(
         "ODIN-NAMED-INITIALIZER-LAYOUT", "odin",
         "Odin Rules > Formatting > Named Initializers",
         "mature", "definite", "report", false),
-    "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS" => RuleDefinition(
-        "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS", "odin",
-        "Odin Rules > Formatting > Named Initializers",
-        "experimental", "definite", "report", false),
     "ODIN-DECLARATION-COLON-SPACING" => RuleDefinition(
         "ODIN-DECLARATION-COLON-SPACING", "odin",
         "Odin Rules > Formatting > Binding Spacing",

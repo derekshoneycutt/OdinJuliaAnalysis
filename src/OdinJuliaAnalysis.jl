@@ -1052,11 +1052,6 @@ function summarize_rule_runs(
         owner = get(configuration.extension_rule_owners, rule_id, nothing)
         status = rule_run_status(
             setting, definition, engine_statuses, files_checked, owner)
-        if status == "evaluated" && rule_id == OdinEngine.STRUCT_INITIALIZER_RULE &&
-           any(item -> item.rule_id == rule_id &&
-               item.operation == "coverage", diagnostics)
-            status = "incomplete"
-        end
         visible = count(item -> item.rule_id == rule_id, diagnostics)
         findings = visible + get(ignored_counts, rule_id, 0)
         push!(summaries, RuleRunSummary(

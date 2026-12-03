@@ -1,5 +1,4 @@
 const INITIALIZER_LAYOUT_RULE = "ODIN-NAMED-INITIALIZER-LAYOUT"
-const STRUCT_INITIALIZER_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 """Analyze a statement inside an ordinary indented procedure fixture."""
 function initializer_fixture(root, body;
@@ -88,7 +87,7 @@ end
 
 @testset "Odin initializer layout responses and count independence" begin
     base = OdinJuliaAnalysis.load_settings()
-    @test base.rules[INITIALIZER_LAYOUT_RULE].response == Fail
+    @test base.rules[INITIALIZER_LAYOUT_RULE].response == Report
     @test base.function_metrics.odin_line_count_mode == :physical
     mktempdir() do root
         for response in (Ignore, Report, Warn, Fail)
@@ -103,7 +102,6 @@ end
             @test OdinJuliaAnalysis.analysis_exit_code(findings, [], configuration) ==
                 (response == Fail ? 1 : 0)
         end
-
         configuration = with_rules(base, Dict(INITIALIZER_LAYOUT_RULE =>
             RuleSetting(INITIALIZER_LAYOUT_RULE, false, Fail)))
         valid = initializer_fixture(root, "value := Thing{\n    x = 1,\n}";
@@ -115,133 +113,6 @@ end
         @test invalid.item.initializer_reduced_lines == 3
         @test !any(item -> item.rule_id == INITIALIZER_LAYOUT_RULE,
             invalid.analysis.diagnostics)
-    end
-end
-
-@testset "Odin struct initializer type context and independent gates" begin
-    mktempdir() do root
-        dependency = mkdir(joinpath(root, "shapes"))
-        write(joinpath(dependency, "types.odin"), """
-        package geometry
-
-        Point :: struct {x, y: int}
-        Coordinates :: distinct [2]int
-        """)
-        write(joinpath(root, "types.odin"), """
-        package fixture
-
-        import geometry "shapes"
-        Local_Point :: geometry.Point
-        Wrapped_Point :: distinct Local_Point
-        Single :: struct {value: int}
-        Box :: struct(\$T: typeid) {item: T}
-        """)
-        source = """
-        package fixture
-
-        import geometry "shapes"
-
-        choose_point :: proc(selector: int, point: geometry.Point) {}
-        choose_array :: proc(selector: string, array: geometry.Coordinates) {}
-        choose :: proc{choose_point, choose_array}
-        make_array :: proc(value: string) -> geometry.Coordinates {
-            return {}
-        }
-        make_point :: proc(value: geometry.Point = {1, 2}) -> geometry.Point {
-            return {1, 2}
-        }
-        build_point :: proc(value: int) -> geometry.Point {
-            return {}
-        }
-        build :: proc{build_point, make_array}
-
-        exercise :: proc(point: geometry.Point) {
-            explicit: geometry.Point = geometry.Point{1, 2}
-            alias: Wrapped_Point = {1, 2}
-            anonymous: struct {x, y: int} = {1, 2}
-            single: Single = {1}
-            empty: geometry.Point = {}
-            array: geometry.Coordinates = {1, 2}
-            table: [2][2]int = {{1, 2}, {3, 4}}
-            points: [1]geometry.Point = {{1, 2}}
-            boxed: Box(Local_Point) = {
-                item = {1, 2},
-            }
-            assigned: geometry.Point
-            assigned = {1, 2}
-            choose_point(0, {1, 2})
-            choose_array("", {1, 2})
-            choose(0, {1, 2})
-            choose("", {1, 2})
-            built := build(0)
-            built = {1, 2}
-            inline: geometry.Point = {x = 1, y = 2}
-        }
-        """
-        path = joinpath(root, "main.odin")
-        write(path, source)
-        @test success(`odin check $root -no-entry-point`)
-        base = OdinJuliaAnalysis.load_settings()
-        @test base.rules[STRUCT_INITIALIZER_RULE].response == Fail
-        analysis = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], base)
-        naming = filter(
-            item -> item.rule_id == STRUCT_INITIALIZER_RULE, analysis.diagnostics)
-        layout = filter(
-            item -> item.rule_id == INITIALIZER_LAYOUT_RULE, analysis.diagnostics)
-        lines = split(source, '\n')
-        expected = ["make_point ::", "return {1, 2}", "explicit:", "alias:",
-            "anonymous:", "single:", "points:", "item =", "assigned =",
-            "choose_point(0", "choose(0", "built ="]
-        @test length(naming) == length(expected)
-        @test all(item -> item.response == Fail && item.certainty == "definite", naming)
-        @test all(item -> lines[item.line][item.column] == '{', naming)
-        @test all(prefix -> count(item ->
-            startswith(strip(lines[item.line]), prefix), naming) == 1, expected)
-        @test only(layout).response == Fail
-        @test startswith(strip(lines[only(layout).line]), "inline:")
-        for (off, still_on) in ((STRUCT_INITIALIZER_RULE, INITIALIZER_LAYOUT_RULE),
-                               (INITIALIZER_LAYOUT_RULE, STRUCT_INITIALIZER_RULE))
-            settings = with_rules(base, Dict(off => RuleSetting(off, false, Fail)))
-            result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], settings)
-            gate = filter(item -> item.rule_id in (off, still_on), result.diagnostics)
-            @test !isempty(gate) && all(item -> item.rule_id == still_on, gate)
-            @test OdinJuliaAnalysis.analysis_exit_code(gate, [], settings) == 1
-            @test map(item -> item.initializer_reduced_lines, result.functions) ==
-                map(item -> item.initializer_reduced_lines, analysis.functions)
-        end
-    end
-end
-
-@testset "Odin struct initializer unresolved contextual type blocks strict analysis" begin
-    mktempdir() do root
-        path = joinpath(root, "conditional.odin")
-        write(path, """
-        package fixture
-        when #config(use_struct, true) {
-            Data :: struct {first, second: int}
-        } else {
-            Data :: [2]int
-        }
-        value :: proc() -> Data {
-            return {1, 2}
-        }
-        """)
-        @test success(`odin check $root -no-entry-point -define:use_struct=true`)
-        @test success(`odin check $root -no-entry-point -define:use_struct=false`)
-        settings = OdinJuliaAnalysis.load_settings()
-        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], settings)
-        issue = only(filter(
-            item -> item.rule_id == STRUCT_INITIALIZER_RULE, result.diagnostics))
-        @test issue.operation == "coverage"
-        @test issue.certainty == "unknown"
-        @test OdinJuliaAnalysis.analysis_exit_code([issue], [], settings) == 1
-        files = Dict(language => Int(language == "odin") for language in
-            ("odin", "julia", "sql", "markdown", "hlsl"))
-        engines = [OdinJuliaAnalysis.EngineStatus("odin", "complete", nothing)]
-        rules = OdinJuliaAnalysis.summarize_rule_runs(
-            settings, files, [issue], Dict{String, Int}(), engines)
-        coverage = only(filter(rule -> rule.rule_id == STRUCT_INITIALIZER_RULE, rules))
-        @test coverage.status == "incomplete"
     end
 end
 

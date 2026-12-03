@@ -536,30 +536,9 @@ layout admission or physical/aggregate function-line metrics.
 
 ### Named Initializer Layout and Function Length
 
-`ODIN-STRUCT-INITIALIZER-NAMED-FIELDS` requires field names on every nonempty
-Odin struct literal, including one-field structs. Empty literals and positional
-non-struct aggregates such as arrays, slices, and matrix rows are exempt.
-
-```odin
-options: Build_Options = {
-    timeout_ms = 234,
-    verbose = false,
-}
-```
-
-The rule uses the Odin AST to follow explicit types, aliases, imports, and
-context-inferred types from declarations, assignments, calls, returns, field
-defaults, and enclosing literals. Relative imports and the standard Odin
-collections work without extra settings; custom collections use
-`-collection:<name>=<path>` flags from analytical Odin builds. If the analyzer
-cannot determine the type (for example, when a `#config` branch changes it),
-it reports a coverage finding at the literal instead of guessing. A coverage
-finding blocks analysis when the rule is configured to `Fail`.
-
 `ODIN-NAMED-INITIALIZER-LAYOUT` checks nonempty Odin named-field compound literals,
-whether typed or inferred. Empty and positional literals are exempt from layout.
-The packaged repository settings set both rules to `Fail`; each supports independent
-responses and disablement. Neither rule changes function-line counting.
+whether typed or inferred. It defaults to `Report` and supports all standard
+responses and disablement. Empty and positional literals are exempt.
 
 The opening brace must be followed by a physical newline before initializer code.
 Each field starts on a separate line, indented four spaces beyond the opening
