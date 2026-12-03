@@ -24,31 +24,148 @@ Initializer_Test :: struct {
     count: int,
 }
 
+INITIALIZER_TESTS :: []Initializer_Test{
+    {
+        body = "    value := Thing{\n        x = -1,\n        y = settings.width,\n    }",
+        valid = true,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{ // comment\n\n        /* comment */ x = call(),\n    }",
+        valid = true,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{x = 1}",
+        valid = false,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{\n       x = 1,\n    }",
+        valid = false,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{\n        x = 1,\n     }",
+        valid = false,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{\n        x = 1, y = 2,\n    }",
+        valid = false,
+        count = 1,
+    },
+    {
+        body = "    value := Thing{}",
+        valid = true,
+        count = 0,
+    },
+    {
+        body = "    value := [2]int{\n        1,\n        2,\n    }",
+        valid = true,
+        count = 1,
+    },
+    {
+        body = "    value := [2]int{1, 2}",
+        valid = true,
+        count = 1,
+    },
+}
+
 CASE_BODY_TESTS :: []Case_Body_Test{
-    {"switch value {\ncase 1: return\n}", {{2, 9}}},
-    {"switch value {\ncase: return\n}", {{2, 7}}},
-    {"switch value {\ncase 1: first(); second()\ncase: return\n}", {{2, 9}, {3, 7}}},
-    {"switch value {\ncase 1: { return }\n}", {{2, 11}}},
-    {"switch value {\ncase 1: { { return } }\n}", {{2, 13}}},
-    {"switch value {\ncase 1: {}; return\n}", {{2, 13}}},
-    {"switch value {\ncase 1: { {} }; return\n}", {{2, 17}}},
-    {"switch value {\ncase 1,\n    2: return\n}", {{3, 8}}},
-    {"switch value {\ncase\n    1: return\n}", {{3, 8}}},
-    {"switch value {\ncase 1: /* inline */ return\n}", {{2, 22}}},
-    {"switch value {\ncase 1: {\nreturn\n}\n}", {}},
-    {"switch value {\ncase 1: { {\nreturn\n} }\n}", {}},
-    {"switch value {\ncase 1: {}\ncase 2:\ncase:\n}", {}},
-    {"switch value {\ncase 1: { {} }\ncase: // return\n/* return */\n}", {}},
-    {"switch value {\ncase 1,\n    2:\nreturn\n}", {}},
-    {"switch value {\ncase 1:\nreturn\n}", {}},
-    {"#partial switch value {\ncase 1: return\ncase: return\n}", {{2, 9}, {3, 7}}},
-    {"switch item in value {\ncase int: return\ncase: return\n}", {{2, 11}, {3, 7}}},
-    {"#partial switch item in value {\ncase int: { return }\n}", {{2, 13}}},
-    {"switch value {\ncase 1: if true {\nreturn\n}\n}", {{2, 9}}},
-    {"switch value {\ncase 1:\nif true { return }\n}", {}},
-    {"switch value {\ncase 1:\nswitch other {\ncase: return\n}\n}", {{4, 7}}},
-    {"// switch value { case: return }\ntext := \"case 1: return\"\n" +
-        "raw := `case: { return }`\n/* switch value { case: return } */", {}},
+    {
+        body = "switch value {\ncase 1: return\n}",
+        positions = {{2, 9}},
+    },
+    {
+        body = "switch value {\ncase: return\n}",
+        positions = {{2, 7}},
+    },
+    {
+        body = "switch value {\ncase 1: first(); second()\ncase: return\n}",
+        positions = {{2, 9}, {3, 7}},
+    },
+    {
+        body = "switch value {\ncase 1: { return }\n}",
+        positions = {{2, 11}},
+    },
+    {
+        body = "switch value {\ncase 1: { { return } }\n}",
+        positions = {{2, 13}},
+    },
+    {
+        body = "switch value {\ncase 1: {}; return\n}",
+        positions = {{2, 13}},
+    },
+    {
+        body = "switch value {\ncase 1: { {} }; return\n}",
+        positions = {{2, 17}},
+    },
+    {
+        body = "switch value {\ncase 1,\n    2: return\n}",
+        positions = {{3, 8}},
+    },
+    {
+        body = "switch value {\ncase\n    1: return\n}",
+        positions = {{3, 8}},
+    },
+    {
+        body = "switch value {\ncase 1: /* inline */ return\n}",
+        positions = {{2, 22}},
+    },
+    {
+        body = "switch value {\ncase 1: {\nreturn\n}\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1: { {\nreturn\n} }\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1: {}\ncase 2:\ncase:\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1: { {} }\ncase: // return\n/* return */\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1,\n    2:\nreturn\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1:\nreturn\n}",
+        positions = {},
+    },
+    {
+        body = "#partial switch value {\ncase 1: return\ncase: return\n}",
+        positions = {{2, 9}, {3, 7}},
+    },
+    {
+        body = "switch item in value {\ncase int: return\ncase: return\n}",
+        positions = {{2, 11}, {3, 7}},
+    },
+    {
+        body = "#partial switch item in value {\ncase int: { return }\n}",
+        positions = {{2, 13}},
+    },
+    {
+        body = "switch value {\ncase 1: if true {\nreturn\n}\n}",
+        positions = {{2, 9}},
+    },
+    {
+        body = "switch value {\ncase 1:\nif true { return }\n}",
+        positions = {},
+    },
+    {
+        body = "switch value {\ncase 1:\nswitch other {\ncase: return\n}\n}",
+        positions = {{4, 7}},
+    },
+    {
+        body = "// switch value { case: return }\ntext := \"case 1: return\"\n" +
+            "raw := `case: { return }`\n/* switch value { case: return } */",
+        positions = {},
+    },
 }
 
 
@@ -257,18 +374,7 @@ odin_engine_test_initializers :: proc(t: ^testing.T) {
     defer vmem.arena_destroy(&arena)
     allocator := vmem.arena_allocator(&arena)
     context.allocator = allocator
-    cases: []Initializer_Test = {
-        {"    value := Thing{\n        x = -1,\n        y = settings.width,\n    }", true, 1},
-        {"    value := Thing{ // comment\n\n        /* comment */ x = call(),\n    }", true, 1},
-        {"    value := Thing{x = 1}", false, 1},
-        {"    value := Thing{\n       x = 1,\n    }", false, 1},
-        {"    value := Thing{\n        x = 1,\n     }", false, 1},
-        {"    value := Thing{\n        x = 1, y = 2,\n    }", false, 1},
-        {"    value := Thing{}", true, 0},
-        {"    value := [2]int{\n        1,\n        2,\n    }", true, 1},
-        {"    value := [2]int{1, 2}", true, 1},
-    }
-    for fixture in cases {
+    for fixture in INITIALIZER_TESTS {
         source := strings.concatenate({
             "package fixture\nsample :: proc() {\n", fixture.body, "\n}\n",
         }, allocator)

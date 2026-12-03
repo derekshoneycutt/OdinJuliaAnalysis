@@ -64,7 +64,8 @@ AnalysisSettings(
         RuleSetting("ODIN-SINGLE-LINE-CONTROL-BODY", true, Report),
         RuleSetting("ODIN-DO-CONTROL-BODY", true, Report),
         RuleSetting("ODIN-CASE-BODY-PLACEMENT", true, Report),
-        RuleSetting("ODIN-NAMED-INITIALIZER-LAYOUT", true, Report),
+        RuleSetting("ODIN-NAMED-INITIALIZER-LAYOUT", true, Fail),
+        RuleSetting("ODIN-STRUCT-INITIALIZER-NAMED-FIELDS", true, Fail),
         RuleSetting("ODIN-COMPOUND-LITERAL-DECLARATION", true, Report),
         RuleSetting("ODIN-NAMING", true, Warn),
         RuleSetting("ODIN-NONCONST-GLOBAL", true, Warn),
@@ -604,11 +605,11 @@ AnalysisSettings(
             ReviewedAllocationPolicy(
                 "analysis-initializer-finding-growth",
                 "odin_engine/main.odin",
-                "finish_initializer_evidence",
+                "append_initializer_finding",
                 :dynamic_growth,
-                "The analysis arena owns initializer layout findings.";
+                "The analysis arena owns initializer findings.";
                 operation="append",
-                target="data.findings",
+                target="findings",
                 certainty=:potential,
                 response=Ignore),
             ReviewedAllocationPolicy(

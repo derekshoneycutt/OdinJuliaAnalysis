@@ -34,6 +34,7 @@ const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
 const SCHEMA_VERSION = "3.15.0"
+const STRUCT_INITIALIZER_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
     rule_id::String
@@ -187,7 +188,7 @@ function analyze(
     files::Vector{String},
     configuration::EffectiveSettings=load_settings())
     isempty(files) && return empty_analysis()
-    response = analyze_files(files)
+    response = analyze_files(files, initializer_arguments(root, configuration))
     analysis = empty_analysis()
     for summary in response.files
         append_file_summary!(analysis, root, summary, configuration)
@@ -222,15 +223,31 @@ function analyze_metrics(root::String, files::Vector{String})
 end
 
 """Run the native parser for the requested Odin source files."""
-function analyze_files(files)
+function analyze_files(files, options=String[])
     ensure_engine()
-    command = Cmd(vcat([ENGINE_BUILD], files))
+    command = Cmd(vcat([ENGINE_BUILD], options, files))
     response = decode_odin_engine_value(
         OdinEngineResponse, JSON.parse(read(command, String)))
     response.schema_version == SCHEMA_VERSION || error(
         "Odin engine schema mismatch: expected $SCHEMA_VERSION, " *
         "received $(response.schema_version)")
     return response
+end
+
+"""Provide collection roots only when the named struct field rule is enabled."""
+function initializer_arguments(root, configuration)
+    setting = configuration.rules[STRUCT_INITIALIZER_RULE]
+    setting.enabled || return String[]
+    odin_root = strip(read(`odin root`, String))
+    arguments = ["--initializer-types",
+        ("-collection:$name=$(joinpath(odin_root, name))"
+            for name in ("base", "core", "vendor"))...]
+    for target in configuration.odin_build.targets, flag in target.flags
+        startswith(flag, "-collection:") || continue
+        name, path = split(flag, '='; limit=2)
+        push!(arguments, "$name=$(abspath(root, path))")
+    end
+    return arguments
 end
 
 """Decode one JSON.jl value into the native Odin engine response schema."""

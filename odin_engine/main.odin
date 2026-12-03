@@ -8,6 +8,7 @@ import "core:odin/ast"
 import "core:odin/parser"
 import "core:odin/tokenizer"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
 
 SCHEMA_VERSION :: "3.15.0"
@@ -503,7 +504,10 @@ collect_typed_value_spacing :: proc(
             last = colon,
             found = true,
         },
-        Separator_Options{"colon", "typed declaration", false})
+        {
+            kind = "colon",
+            separator_context = "typed declaration",
+        })
     if len(declaration.values) == 0 {
         return
     }
@@ -525,7 +529,10 @@ collect_typed_initializer_spacing :: proc(
                 last = equal,
                 found = true,
             },
-            Separator_Options{"equals", "typed initializer", false})
+            {
+                kind = "equals",
+                separator_context = "typed initializer",
+            })
     } else {
         value_colon := find_token_kind(
             data, declaration.type.end.offset, value.pos.offset, .Colon)
@@ -536,7 +543,10 @@ collect_typed_initializer_spacing :: proc(
                 last = value_colon,
                 found = true,
             },
-            Separator_Options{"constant", "typed constant value", false})
+            {
+                kind = "constant",
+                separator_context = "typed constant value",
+            })
     }
 }
 
@@ -547,10 +557,15 @@ collect_inferred_value_spacing :: proc(
     last_name := declaration.names[len(declaration.names) - 1]
     value := declaration.values[0]
     separator_kind: tokenizer.Token_Kind = .Colon
-    options: Separator_Options = {"constant", "constant declaration", true}
+    options: Separator_Options = {
+        kind = "constant",
+        separator_context = "constant declaration",
+        internal_required = true,
+    }
     if declaration.is_mutable {
         separator_kind = .Eq
-        options = Separator_Options{"inferred", "inferred declaration", true}
+        options.kind = "inferred"
+        options.separator_context = "inferred declaration"
     }
     pair := find_composite_token(
         data, last_name.end.offset, value.pos.offset, separator_kind)
@@ -559,7 +574,10 @@ collect_inferred_value_spacing :: proc(
 
 // Collect declaration-colon and parameter-default separators for one field.
 collect_field_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
-    if len(field.names) > 0 && field.type != nil {
+    if len(field.names) == 0 {
+        return
+    }
+    if field.type != nil {
         last_name := field.names[len(field.names) - 1]
         colon := find_token_kind(
             data, last_name.end.offset, field.type.pos.offset, .Colon)
@@ -570,30 +588,44 @@ collect_field_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
                 last = colon,
                 found = true,
             },
-            Separator_Options{"colon", "field declaration", false})
+            {
+                kind = "colon",
+                separator_context = "field declaration",
+            })
     }
-    if field.default_value != nil && len(field.names) > 0 {
+    if field.default_value != nil {
+        collect_field_default_spacing(data, field)
+    }
+}
+
+// Distinguish inferred defaults from defaults with an explicit field type.
+collect_field_default_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
+    if field.type == nil {
         start := field.names[len(field.names) - 1].end.offset
-        if field.type == nil {
-            pair := find_composite_token(
-                data, start, field.default_value.pos.offset, .Eq)
-            append_separator_evidence(
-                data, pair,
-                Separator_Options{"inferred", "inferred field default", true})
-            return
-        }
-        start = field.type.end.offset
-        equal := find_token_kind(
-            data, start, field.default_value.pos.offset, .Eq)
+        pair := find_composite_token(data, start, field.default_value.pos.offset, .Eq)
         append_separator_evidence(
             data,
-            Token_Pair{
-                first = equal,
-                last = equal,
-                found = true,
-            },
-            Separator_Options{"equals", "field default", false})
+            pair,
+            {
+                kind = "inferred",
+                separator_context = "inferred field default",
+                internal_required = true,
+            })
+        return
     }
+    equal := find_token_kind(
+        data, field.type.end.offset, field.default_value.pos.offset, .Eq)
+    append_separator_evidence(
+        data,
+        Token_Pair{
+            first = equal,
+            last = equal,
+            found = true,
+        },
+        {
+            kind = "equals",
+            separator_context = "field default",
+        })
 }
 
 // Collect one parser-recorded equals separator for a named argument or literal field.
@@ -614,7 +646,10 @@ collect_field_value_spacing :: proc(
                 last = separator,
                 found = true,
             },
-            Separator_Options{"equals", separator_context, false})
+            {
+                kind = "equals",
+                separator_context = separator_context,
+            })
     }
 }
 
@@ -846,7 +881,7 @@ finish_initializer_evidence :: proc(
     }
     append(data.initializers, evidence^)
     if named && !evidence.valid {
-        append(data.findings, Finding{
+        append_initializer_finding(data.findings, {
             rule_id = "ODIN-NAMED-INITIALIZER-LAYOUT",
             line = compound.open.line,
             column = compound.open.column,
@@ -855,6 +890,11 @@ finish_initializer_evidence :: proc(
             certainty = "definite",
         })
     }
+}
+
+// Both initializer rules write to the same arena-owned finding buffer.
+append_initializer_finding :: proc(findings: ^[dynamic]Finding, finding: Finding) {
+    append(findings, finding)
 }
 
 // Collect plain assignment equals separators from parser-retained operators.
@@ -872,7 +912,10 @@ collect_assignment_spacing :: proc(
             last = index,
             found = true,
         },
-        Separator_Options{"equals", "assignment", false})
+        {
+            kind = "equals",
+            separator_context = "assignment",
+        })
 }
 
 // Initialize Odin's global tokenizer table before parallel test workers run.
@@ -2170,8 +2213,25 @@ check_closing_parentheses :: proc(
     }
 }
 
+// Parse a source file for native analysis or dependency lookup.
+parse_odin_file :: proc(
+    path: string, allocator: runtime.Allocator) -> (^ast.File, bool) {
+    source, read_error := os.read_entire_file(path, allocator)
+    if read_error != nil {
+        return nil, false
+    }
+    no_position: tokenizer.Pos = {}
+    file := ast.new(ast.File, no_position, no_position)
+    file.fullpath = path
+    file.src = string(source)
+    odin_parser := parser.default_parser()
+    return file, parser.parse_file(&odin_parser, file)
+}
+
 // Parse and analyze one Odin source file.
-analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary {
+analyze_file :: proc(
+    path: string, allocator: runtime.Allocator,
+    parsed: ^^ast.File = nil) -> File_Summary {
     summary: File_Summary = {
         path = path,
         findings = make([dynamic]Finding, 0, allocator),
@@ -2183,20 +2243,16 @@ analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary
         references = make([dynamic]Reference_Record, 0, allocator),
         interop_signatures = make([dynamic]Interop_Signature, 0, allocator),
     }
-    source, read_error := os.read_entire_file(path, allocator)
-    if read_error != nil {
+    file, ok := parse_odin_file(path, allocator)
+    if file == nil {
         summary.syntax_errors = 1
         return summary
     }
-    check_closing_parentheses(string(source), path, &summary.findings, allocator)
-
-    no_position: tokenizer.Pos = {}
-    file := ast.new(ast.File, no_position, no_position)
-    file.fullpath = path
-    file.src = string(source)
-
-    odin_parser := parser.default_parser()
-    summary.parsed = parser.parse_file(&odin_parser, file)
+    if parsed != nil {
+        parsed^ = file
+    }
+    check_closing_parentheses(file.src, path, &summary.findings, allocator)
+    summary.parsed = ok
     summary.syntax_errors = file.syntax_error_count
     summary.syntax_warnings = file.syntax_warning_count
     if summary.parsed && summary.syntax_errors == 0 {
@@ -2208,6 +2264,58 @@ analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary
         }
     }
     return summary
+}
+
+// Index syntax across packages only when the initializer rule is enabled.
+analyze_source_files :: proc(
+    paths: []string, summaries: []File_Summary, index: ^Initializer_Index,
+    allocator: runtime.Allocator) {
+    for path, i in paths {
+        file: ^ast.File
+        summaries[i] = analyze_file(path, allocator, &file)
+        if index != nil && file != nil {
+            absolute, error := filepath.abs(path)
+            if error == nil && summaries[i].parsed && summaries[i].syntax_errors == 0 {
+                file.fullpath = absolute
+                index.files[absolute] = file
+                index_initializer_file(index, file)
+            }
+        }
+    }
+    if index != nil {
+        check_source_initializers(index, summaries, paths)
+    }
+}
+
+// Resolve lint candidates after all source files have been indexed.
+check_source_initializers :: proc(
+    index: ^Initializer_Index, summaries: []File_Summary, paths: []string) {
+    for path, i in paths {
+        absolute, error := filepath.abs(path)
+        if error == nil && summaries[i].parsed && summaries[i].syntax_errors == 0 {
+            check_file_initializers(index, index.files[absolute], &summaries[i].findings)
+        }
+    }
+}
+
+// Parse the initializer analysis switch and collection roots before source paths.
+initializer_cli :: proc(args: []string, index: ^Initializer_Index) -> ([]string, bool) {
+    if len(args) == 0 || args[0] != "--initializer-types" {
+        return args, false
+    }
+    for argument, i in args[1:] {
+        if !strings.starts_with(argument, "-collection:") {
+            return args[i + 1:], true
+        }
+        name, separator, directory := strings.partition(
+            argument[len("-collection:"):], "=")
+        if name == "" || separator == "" || directory == "" {
+            fmt.eprintln("Invalid Odin collection argument:", argument)
+            os.exit(2)
+        }
+        index.collections[name] = directory
+    }
+    return nil, true
 }
 
 // Analyze command-line paths and emit the schema-versioned JSON response.
@@ -2226,11 +2334,13 @@ main :: proc() {
     analysis_allocator := vmem.arena_allocator(&analysis_arena)
     context.allocator = analysis_allocator
 
-    summaries := make([]File_Summary, len(os.args) - 1, analysis_allocator)
-    for path, index in os.args[1:] {
-        summaries[index] = analyze_file(path, analysis_allocator)
+    index: Initializer_Index = {
+        allocator = analysis_allocator,
     }
-
+    paths, initializer_enabled := initializer_cli(os.args[1:], &index)
+    summaries := make([]File_Summary, len(paths), analysis_allocator)
+    analyze_source_files(
+        paths, summaries, &index if initializer_enabled else nil, analysis_allocator)
     response: Engine_Response = {
         schema_version = SCHEMA_VERSION,
         engine_version = ENGINE_VERSION,
