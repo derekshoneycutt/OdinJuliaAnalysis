@@ -1,4 +1,5 @@
 const INITIALIZER_LAYOUT_RULE = "ODIN-NAMED-INITIALIZER-LAYOUT"
+const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 """Analyze a statement inside an ordinary indented procedure fixture."""
 function initializer_fixture(root, body;
@@ -11,6 +12,115 @@ function initializer_fixture(root, body;
     analysis = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], configuration)
     @test !any(item -> item.rule_id == "ODIN-SYNTAX", analysis.diagnostics)
     return (; path, analysis, item=only(analysis.functions))
+end
+
+@testset "Confirmed-only positional struct initializers" begin
+    source = """
+    package fixture
+    Point :: struct {x, y: int}
+    Coordinates :: [2]int
+    Alias :: distinct Point
+    Other :: Coordinates
+    Cycle_A :: Cycle_B
+    Cycle_B :: Cycle_A
+    when true {
+        Conditional :: struct {x, y: int}
+    }
+    example :: proc() {
+        explicit := Point{1, 2}
+        typed: Alias = ({1, 2})
+        array: Other = {1, 2}
+        rows: [2][2]int = {{1, 2}, {3, 4}}
+        points: []Point = {{1, 2}, {3, 4}}
+        inline := Point{x = 1, y = 2}
+        empty := Point{}
+        unknown := imported.Point{1, 2}
+        cyclic: Cycle_A = {1, 2}
+        conditional: Conditional = {1, 2}
+        call({1, 2})
+    }
+    """
+    mktempdir() do root
+        path = joinpath(root, "main.odin")
+        write(path, source)
+        settings = OdinJuliaAnalysis.load_settings()
+        @test settings.rules[POSITIONAL_STRUCT_RULE].response == Report
+        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], settings)
+        counts = only(values(result.positional_initializers))
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (4, 5, 4)
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test length(findings) == counts.structs
+        @test all(item -> item.response == Report && item.certainty == "definite",
+            findings)
+        lines = split(source, '\n')
+        @test all(item -> lines[item.line][item.column] == '{', findings)
+        @test OdinJuliaAnalysis.analysis_exit_code(findings, [], settings) == 0
+        disabled = with_rules(settings, Dict(POSITIONAL_STRUCT_RULE =>
+            RuleSetting(POSITIONAL_STRUCT_RULE, false, Fail)))
+        without = OdinJuliaAnalysis.OdinEngine.analyze(root, [path], disabled)
+        @test !any(item -> item.rule_id == POSITIONAL_STRUCT_RULE, without.diagnostics)
+        @test map(item -> item.initializer_reduced_lines, without.functions) ==
+            map(item -> item.initializer_reduced_lines, result.functions)
+        report = OdinJuliaAnalysis.check_repository(root; configuration=disabled)
+        @test only(report.files).positional_initializers.structs == counts.structs
+        encoded = JSON.parse(JSON.json(report))
+        @test encoded.files[1].positional_initializers.unresolved == 4
+    end
+end
+
+@testset "Positional type lookup skips shadows and out-of-scope declarations" begin
+    mktempdir() do root
+        path = joinpath(root, "shadow_test.odin")
+        write(path, """
+        package fixture
+        Point :: struct {x, y: int}
+        example :: proc(Point: typeid) {
+            value := Point{1, 2}
+        }
+        other :: proc() {
+            Local :: struct {x, y: int}
+            value := Local{1, 2}
+        }
+        outside :: proc() {
+            value := Local{1, 2}
+        }
+        """)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path])
+        counts = only(values(result.positional_initializers))
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (1, 0, 2)
+        # A later file must not inherit declarations from the previous file's arena.
+        second = joinpath(root, "second_test.odin")
+        write(second, "package fixture\nother :: proc() { value := Local{1, 2} }\n")
+        summaries = OdinJuliaAnalysis.OdinEngine.analyze_files([path, second, path]).files
+        @test summaries[1] == summaries[3]
+        @test summaries[2].positional_initializers.unresolved == 1
+        @test summaries[2].positional_initializers.structs == 0
+    end
+end
+
+@testset "Compilable struct and array literals with identical spelling" begin
+    mktempdir() do root
+        path = joinpath(root, "pairs.odin")
+        write(path, """
+        package fixture
+        Point :: struct {x, y: int}
+        Coordinates :: distinct [2]int
+        accept :: proc(value: Point) {}
+        example :: proc() {
+            point: Point = {1, 2}
+            array: Coordinates = {1, 2}
+            accept({1, 2})
+        }
+        """)
+        @test success(`odin check $root -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path])
+        counts = only(values(result.positional_initializers))
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (1, 1, 1)
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test length(findings) == 1 && only(findings).line == 6
+    end
 end
 
 """Select fixture thresholds and counting mode without changing other policy."""

@@ -17,6 +17,7 @@ using ..OdinJuliaAnalysis: SeparatorSpacing
 using ..OdinJuliaAnalysis: OdinSpacingSettings
 using ..OdinJuliaAnalysis: ImportBinding
 using ..OdinJuliaAnalysis: InteropSignature
+using ..OdinJuliaAnalysis: OdinPositionalCounts
 using ..OdinJuliaAnalysis: ReferenceRecord
 using ..OdinJuliaAnalysis: configured_diagnostic
 using ..OdinJuliaAnalysis: diagnostic_with_response
@@ -33,7 +34,7 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.15.0"
+const SCHEMA_VERSION = "3.16.0"
 
 const OdinFinding = @NamedTuple begin
     rule_id::String
@@ -155,6 +156,7 @@ const OdinFileSummary = @NamedTuple begin
     syntax_errors::Int
     syntax_warnings::Int
     struct_count::Int
+    positional_initializers::@NamedTuple{structs::Int, non_structs::Int, unresolved::Int}
     findings::Vector{OdinFinding}
     separators::Vector{OdinSeparatorEvidence}
     initializers::Vector{OdinInitializer}
@@ -256,13 +258,17 @@ function empty_analysis()
         clone_candidates=CloneCandidate[],
         resource_events=Diagnostic[],
         interop_signatures=InteropSignature[],
-        struct_counts=Dict{String, Int}())
+        struct_counts=Dict{String, Int}(),
+        positional_initializers=Dict{String, OdinPositionalCounts}())
 end
 
 """Append all canonical facts from one native Odin file summary."""
 function append_file_summary!(analysis, root, summary, configuration)
     source_path = repository_path(String(summary.path), root)
     analysis.struct_counts[source_path] = Int(summary.struct_count)
+    counts = summary.positional_initializers
+    analysis.positional_initializers[source_path] = OdinPositionalCounts(
+        counts.structs, counts.non_structs, counts.unresolved)
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,

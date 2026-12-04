@@ -10,8 +10,8 @@ import "core:odin/tokenizer"
 import "core:os"
 import "core:strings"
 
-SCHEMA_VERSION :: "3.15.0"
-ENGINE_VERSION :: "0.22.0"
+SCHEMA_VERSION :: "3.16.0"
+ENGINE_VERSION :: "0.23.0"
 CLOSING_PAREN_MESSAGE :: "Closing `)` must share the final argument or parameter line."
 
 Finding :: struct {
@@ -144,6 +144,7 @@ File_Summary :: struct {
     syntax_errors: int,
     syntax_warnings: int,
     struct_count: int,
+    positional_initializers: Positional_Counts,
     findings: [dynamic]Finding,
     separators: [dynamic]Separator_Evidence,
     initializers: [dynamic]Initializer_Evidence,
@@ -197,6 +198,8 @@ Analysis_Visitor_Data :: struct {
     procedure_bodies: ^[dynamic]Procedure_Body,
     interop_signatures: ^[dynamic]Interop_Signature,
     allocator: runtime.Allocator,
+    positional_index: ^Positional_Index,
+    positional_counts: ^Positional_Counts,
 }
 
 // Measure horizontal whitespace bytes between adjacent tokens.
@@ -503,7 +506,11 @@ collect_typed_value_spacing :: proc(
             last = colon,
             found = true,
         },
-        Separator_Options{"colon", "typed declaration", false})
+        Separator_Options{
+            kind = "colon",
+            separator_context = "typed declaration",
+            internal_required = false,
+        })
     if len(declaration.values) == 0 {
         return
     }
@@ -525,7 +532,11 @@ collect_typed_initializer_spacing :: proc(
                 last = equal,
                 found = true,
             },
-            Separator_Options{"equals", "typed initializer", false})
+            Separator_Options{
+                kind = "equals",
+                separator_context = "typed initializer",
+                internal_required = false,
+            })
     } else {
         value_colon := find_token_kind(
             data, declaration.type.end.offset, value.pos.offset, .Colon)
@@ -536,7 +547,11 @@ collect_typed_initializer_spacing :: proc(
                 last = value_colon,
                 found = true,
             },
-            Separator_Options{"constant", "typed constant value", false})
+            Separator_Options{
+                kind = "constant",
+                separator_context = "typed constant value",
+                internal_required = false,
+            })
     }
 }
 
@@ -547,10 +562,18 @@ collect_inferred_value_spacing :: proc(
     last_name := declaration.names[len(declaration.names) - 1]
     value := declaration.values[0]
     separator_kind: tokenizer.Token_Kind = .Colon
-    options: Separator_Options = {"constant", "constant declaration", true}
+    options: Separator_Options = {
+        kind = "constant",
+        separator_context = "constant declaration",
+        internal_required = true,
+    }
     if declaration.is_mutable {
         separator_kind = .Eq
-        options = Separator_Options{"inferred", "inferred declaration", true}
+        options = Separator_Options{
+            kind = "inferred",
+            separator_context = "inferred declaration",
+            internal_required = true,
+        }
     }
     pair := find_composite_token(
         data, last_name.end.offset, value.pos.offset, separator_kind)
@@ -570,30 +593,48 @@ collect_field_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
                 last = colon,
                 found = true,
             },
-            Separator_Options{"colon", "field declaration", false})
+            Separator_Options{
+                kind = "colon",
+                separator_context = "field declaration",
+                internal_required = false,
+            })
     }
-    if field.default_value != nil && len(field.names) > 0 {
-        start := field.names[len(field.names) - 1].end.offset
-        if field.type == nil {
-            pair := find_composite_token(
-                data, start, field.default_value.pos.offset, .Eq)
-            append_separator_evidence(
-                data, pair,
-                Separator_Options{"inferred", "inferred field default", true})
-            return
-        }
-        start = field.type.end.offset
-        equal := find_token_kind(
+    collect_field_default_spacing(data, field)
+}
+
+// Collect the separator before a declared field's default value.
+collect_field_default_spacing :: proc(data: ^Analysis_Visitor_Data, field: ^ast.Field) {
+    if field.default_value == nil || len(field.names) == 0 {
+        return
+    }
+    start := field.names[len(field.names) - 1].end.offset
+    if field.type == nil {
+        pair := find_composite_token(
             data, start, field.default_value.pos.offset, .Eq)
         append_separator_evidence(
-            data,
-            Token_Pair{
-                first = equal,
-                last = equal,
-                found = true,
-            },
-            Separator_Options{"equals", "field default", false})
+            data, pair,
+            Separator_Options{
+                kind = "inferred",
+                separator_context = "inferred field default",
+                internal_required = true,
+            })
+        return
     }
+    start = field.type.end.offset
+    equal := find_token_kind(
+        data, start, field.default_value.pos.offset, .Eq)
+    append_separator_evidence(
+        data,
+        Token_Pair{
+            first = equal,
+            last = equal,
+            found = true,
+        },
+        Separator_Options{
+            kind = "equals",
+            separator_context = "field default",
+            internal_required = false,
+        })
 }
 
 // Collect one parser-recorded equals separator for a named argument or literal field.
@@ -614,7 +655,11 @@ collect_field_value_spacing :: proc(
                 last = separator,
                 found = true,
             },
-            Separator_Options{"equals", separator_context, false})
+            Separator_Options{
+                kind = "equals",
+                separator_context = separator_context,
+                internal_required = false,
+            })
     }
 }
 
@@ -846,7 +891,7 @@ finish_initializer_evidence :: proc(
     }
     append(data.initializers, evidence^)
     if named && !evidence.valid {
-        append(data.findings, Finding{
+        append_initializer_finding(data.findings, {
             rule_id = "ODIN-NAMED-INITIALIZER-LAYOUT",
             line = compound.open.line,
             column = compound.open.column,
@@ -855,6 +900,11 @@ finish_initializer_evidence :: proc(
             certainty = "definite",
         })
     }
+}
+
+// Both initializer rules share the file arena's existing finding buffer.
+append_initializer_finding :: proc(findings: ^[dynamic]Finding, finding: Finding) {
+    append(findings, finding)
 }
 
 // Collect plain assignment equals separators from parser-retained operators.
@@ -872,7 +922,11 @@ collect_assignment_spacing :: proc(
             last = index,
             found = true,
         },
-        Separator_Options{"equals", "assignment", false})
+        Separator_Options{
+            kind = "equals",
+            separator_context = "assignment",
+            internal_required = false,
+        })
 }
 
 // Initialize Odin's global tokenizer table before parallel test workers run.
@@ -2027,6 +2081,7 @@ visit_allocation_expressions :: proc(data: ^Analysis_Visitor_Data, node: ^ast.No
         if compound, ok := node.derived.(^ast.Comp_Lit); ok {
             collect_compound_literal_spacing(data, compound)
             collect_initializer_evidence(data, compound)
+            collect_positional_initializer(data, compound)
             if !is_test_source(data.path) {
                 check_context_allocator_compound(data, compound)
             }
@@ -2071,9 +2126,9 @@ visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visito
 
 // Walk a parsed file to collect documentation and allocation findings.
 check_allocations :: proc(
-    file: ^ast.File,
-    summary: ^File_Summary,
-    allocator: runtime.Allocator) {
+    file: ^ast.File, summary: ^File_Summary,
+    allocator: runtime.Allocator,
+    positional_index: ^Positional_Index) {
     procedure_scopes := make([dynamic]Procedure_Scope, 0, allocator)
     context_allocator_aliases := make(
         [dynamic]Context_Allocator_Alias, 0, allocator)
@@ -2094,6 +2149,8 @@ check_allocations :: proc(
         procedure_bodies = &summary.procedure_bodies,
         interop_signatures = &summary.interop_signatures,
         allocator = allocator,
+        positional_index = positional_index,
+        positional_counts = &summary.positional_initializers,
     }
     data.separator_seen = make([]bool, len(data.tokens), allocator)
     visitor: ast.Visitor = {
@@ -2200,7 +2257,8 @@ analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary
     summary.syntax_errors = file.syntax_error_count
     summary.syntax_warnings = file.syntax_warning_count
     if summary.parsed && summary.syntax_errors == 0 {
-        check_allocations(file, &summary, allocator)
+        positional_index := index_positional_file(file)
+        check_allocations(file, &summary, allocator, &positional_index)
         for symbol in summary.symbols {
             if symbol.is_struct {
                 summary.struct_count += 1
@@ -2226,20 +2284,39 @@ main :: proc() {
     analysis_allocator := vmem.arena_allocator(&analysis_arena)
     context.allocator = analysis_allocator
 
-    summaries := make([]File_Summary, len(os.args) - 1, analysis_allocator)
+    write_analysis_json(
+        "{\"schema_version\":\"" + SCHEMA_VERSION +
+        "\",\"engine_version\":\"" + ENGINE_VERSION + "\",\"files\":[")
     for path, index in os.args[1:] {
-        summaries[index] = analyze_file(path, analysis_allocator)
+        if index > 0 {
+            write_analysis_json(",")
+        }
+        emit_file_summary(path, analysis_allocator)
+        vmem.arena_free_all(&analysis_arena)
     }
+    write_analysis_json("]}\n")
+}
 
-    response: Engine_Response = {
-        schema_version = SCHEMA_VERSION,
-        engine_version = ENGINE_VERSION,
-        files = summaries,
-    }
-    encoded, marshal_error := json.marshal(response)
+// Serialize every source-backed string before releasing the file's arena.
+emit_file_summary :: proc(path: string, allocator: runtime.Allocator) {
+    summary := analyze_file(path, allocator)
+    encoded, marshal_error := json.marshal(summary)
     if marshal_error != nil {
         fmt.eprintln("Odin analysis engine could not serialize its response.")
         os.exit(2)
     }
-    fmt.println(string(encoded))
+    write_analysis_json(string(encoded))
+}
+
+// A failed output write must fail the native process, not return truncated success.
+write_analysis_json :: proc(text: string) {
+    bytes := transmute([]u8)text
+    for len(bytes) > 0 {
+        written, error := os.write(os.stdout, bytes)
+        if error != nil || written == 0 {
+            fmt.eprintln("Odin analysis engine could not write its response.")
+            os.exit(2)
+        }
+        bytes = bytes[written:]
+    }
 }

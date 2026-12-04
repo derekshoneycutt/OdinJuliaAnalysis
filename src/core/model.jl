@@ -344,6 +344,12 @@ function FunctionAnalysis(
         (length(remaining) == 15 ? (executable_lines, false, 0) : (false, 0))...)
 end
 
+struct OdinPositionalCounts
+    structs::Int
+    non_structs::Int
+    unresolved::Int
+end
+
 struct FileAnalysis
     path::String
     language::String
@@ -367,14 +373,17 @@ struct FileAnalysis
     interop_signatures::Vector{InteropSignature}
     interop_pairs::Vector{InteropBridgePair}
     sql::Union{Nothing, SQLSourceEvidence}
+    positional_initializers::Union{Nothing, OdinPositionalCounts}
 end
 
 """Preserve file constructors from before dedicated SQL evidence was available."""
 function FileAnalysis(
     path, language, metrics...)
-    length(metrics) == 19 ||
+    length(metrics) in (19, 20) ||
         throw(MethodError(FileAnalysis, (path, language, metrics...)))
-    return FileAnalysis(path, language, metrics..., nothing)
+    return length(metrics) == 19 ?
+        FileAnalysis(path, language, metrics..., nothing, nothing) :
+        FileAnalysis(path, language, metrics..., nothing)
 end
 
 """Construct file metrics before nested evidence has been assigned."""
@@ -388,7 +397,8 @@ function FileAnalysis(
     blank_lines,
     struct_count,
     parsed,
-    sql::Union{Nothing, SQLSourceEvidence}=nothing)
+    sql::Union{Nothing, SQLSourceEvidence}=nothing,
+    positional_initializers::Union{Nothing, OdinPositionalCounts}=nothing)
     return FileAnalysis(
         path,
         language,
@@ -411,7 +421,8 @@ function FileAnalysis(
         TestCoverageEvidence[],
         InteropSignature[],
         InteropBridgePair[],
-        sql)
+        sql,
+        positional_initializers)
 end
 
 struct CodeStatistics

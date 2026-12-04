@@ -12,6 +12,7 @@ function write_markdown_report(io::IO, report::AnalysisReport; comprehensive::Bo
     write_markdown_allocations(io, report)
     write_markdown_resource_lifetimes(io, report)
     write_markdown_rules(io, report)
+    write_markdown_positional_initializers(io, report)
     write_markdown_odin_builds(io, report)
     write_markdown_findings(io, report)
     write_markdown_extensions(io, report)
@@ -35,6 +36,21 @@ function write_markdown_report(io::IO, report::AnalysisReport; comprehensive::Bo
     write_markdown_interop(io, report)
     write_markdown_functions(io, report)
     write_markdown_ignored(io, report)
+end
+
+"""Disclose confirmed-only positional literal coverage independently of findings."""
+function write_markdown_positional_initializers(io, report)
+    counts = positional_initializer_totals(report.files)
+    counts === nothing && return
+    println(io, "\n## Odin Positional Initializer Coverage\n")
+    println(io, "| Classification | Candidates |")
+    println(io, "| --- | ---: |")
+    println(io, "| Confirmed struct | $(counts.structs) |")
+    println(io, "| Confirmed non-struct | $(counts.non_structs) |")
+    println(io, "| Unresolved (not findings) | $(counts.unresolved) |")
+    println(io, "\nSame-file, confirmed-only classification.")
+    println(io, "Empty and fully named literals are excluded.")
+    println(io, "Unresolved candidates never affect exit status.")
 end
 
 """Identify active structural exemptions without hiding other procedure findings."""

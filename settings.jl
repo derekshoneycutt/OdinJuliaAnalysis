@@ -65,6 +65,7 @@ AnalysisSettings(
         RuleSetting("ODIN-DO-CONTROL-BODY", true, Report),
         RuleSetting("ODIN-CASE-BODY-PLACEMENT", true, Report),
         RuleSetting("ODIN-NAMED-INITIALIZER-LAYOUT", true, Report),
+        RuleSetting("ODIN-STRUCT-INITIALIZER-NAMED-FIELDS", true, Report),
         RuleSetting("ODIN-COMPOUND-LITERAL-DECLARATION", true, Report),
         RuleSetting("ODIN-NAMING", true, Warn),
         RuleSetting("ODIN-NONCONST-GLOBAL", true, Warn),
@@ -494,17 +495,6 @@ AnalysisSettings(
                 minimum_matches=8,
                 maximum_matches=8),
             ReviewedAllocationPolicy(
-                "analysis-summary-storage",
-                "odin_engine/main.odin",
-                "main",
-                :custom,
-                "File summaries are allocated from the process analysis arena.";
-                operation="make",
-                target="[]File_Summary",
-                allocator_source="analysis_allocator",
-                certainty=:definite,
-                response=Ignore),
-            ReviewedAllocationPolicy(
                 "flat-switch-outside-line-growth",
                 "odin_engine/flat_switch.odin",
                 "flat_switch_append_lines",
@@ -604,11 +594,11 @@ AnalysisSettings(
             ReviewedAllocationPolicy(
                 "analysis-initializer-finding-growth",
                 "odin_engine/main.odin",
-                "finish_initializer_evidence",
+                "append_initializer_finding",
                 :dynamic_growth,
-                "The analysis arena owns initializer layout findings.";
+                "The file analysis arena owns findings from both initializer rules.";
                 operation="append",
-                target="data.findings",
+                target="findings",
                 certainty=:potential,
                 response=Ignore),
             ReviewedAllocationPolicy(

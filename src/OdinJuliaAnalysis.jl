@@ -544,6 +544,7 @@ function run_odin_analysis!(
         append!(state.resource_events, odin_analysis.resource_events)
         append!(state.interop_signatures, odin_analysis.interop_signatures)
         merge!(state.struct_counts, odin_analysis.struct_counts)
+        merge!(state.positional_initializers, odin_analysis.positional_initializers)
         push!(state.engines, EngineStatus("odin", "complete", nothing))
     catch error
         push!(state.engines, EngineStatus("odin", "failed", sprint(showerror, error)))
@@ -603,7 +604,7 @@ function assemble_analysis_report(
     cap_staging_responses!(state.diagnostics, configuration.report)
     files_analysis = analyze_files(
         root, files, state.struct_counts, state.diagnostics, state.sql_sources,
-        state.hlsl_sources)
+        state.hlsl_sources, state.positional_initializers)
     statistics = calculate_repository_statistics(files_analysis, state.functions)
     run_repository_extension_phase!(
         state, root, files, configuration, files_analysis, statistics)
@@ -663,7 +664,7 @@ end
 function canonical_analysis_report(state)
     nested_files = canonical_analysis_files(state)
     return AnalysisReport(
-        "4.7.0",
+        "4.8.0",
         string(VERSION),
         state.root,
         string(state.configuration.profile),
@@ -748,6 +749,7 @@ function repository_analysis_state()
         interop_signatures=InteropSignature[],
         interop_pairs=InteropBridgePair[],
         struct_counts=Dict{String, Int}(),
+        positional_initializers=Dict{String, OdinPositionalCounts}(),
         sql_sources=Dict{String, SQLSourceEvidence}(),
         hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}(),
         sqlite_validation=Ref(empty_sqlite_validation()),
@@ -910,7 +912,8 @@ end
 function analyze_files(
     root, files, struct_counts, diagnostics,
     sql_sources=Dict{String, SQLSourceEvidence}(),
-    hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}())
+    hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}(),
+    positional_initializers=Dict{String, OdinPositionalCounts}())
     return map(files) do path
         source = read(path, String)
         relative_path = replace(relpath(path, root), '\\' => '/')
@@ -927,7 +930,9 @@ function analyze_files(
         struct_count = language == "julia" && parsed ?
             JuliaEngine.struct_count(source) : get(struct_counts, relative_path, 0)
         analyze_file(
-            relative_path, path, source, language, parsed, struct_count; sql, hlsl)
+            relative_path, path, source, language, parsed, struct_count;
+            sql, hlsl,
+            positional_initializers=get(positional_initializers, relative_path, nothing))
     end
 end
 
@@ -935,7 +940,8 @@ end
 function analyze_file(
     path, filesystem_path, source, language, parsed, struct_count;
     sql::Union{Nothing, SQLSourceEvidence}=nothing,
-    hlsl::Union{Nothing, HLSLEngine.SourceEvidence}=nothing)
+    hlsl::Union{Nothing, HLSLEngine.SourceEvidence}=nothing,
+    positional_initializers::Union{Nothing, OdinPositionalCounts}=nothing)
     if language == "hlsl"
         evidence = hlsl === nothing ? HLSLEngine.analyze(source) : hlsl
         return lexical_file_analysis(path, language, evidence, false)
@@ -961,7 +967,8 @@ function analyze_file(
         comment_lines=line_counts.comment,
         blank_lines=line_counts.blank,
         struct_count,
-        parsed)
+        parsed,
+        positional_initializers)
 end
 
 """Build file totals from lexical line classifications."""

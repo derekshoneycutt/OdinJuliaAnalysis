@@ -167,6 +167,21 @@ function write_report_header(io, report, use_color)
         "$(report.files_by_language["markdown"]) Markdown, " *
         "$(get(report.files_by_language, "sql", 0)) SQLite, " *
         "$(get(report.files_by_language, "hlsl", 0)) HLSL)")
+    counts = positional_initializer_totals(report.files)
+    counts === nothing || println(io, "Odin positional literals: ",
+        counts.structs, " confirmed structs, ", counts.non_structs,
+        " confirmed non-structs, ", counts.unresolved, " unresolved (not findings)")
+end
+
+"""Sum per-file classification counts without counting diagnostics or named literals."""
+function positional_initializer_totals(files)
+    counts = [file.positional_initializers for file in files
+        if file.positional_initializers !== nothing]
+    isempty(counts) && return nothing
+    return OdinPositionalCounts(
+        sum(item.structs for item in counts),
+        sum(item.non_structs for item in counts),
+        sum(item.unresolved for item in counts))
 end
 
 """Disclose HLSL source sizes without implying compiler or structural validation."""

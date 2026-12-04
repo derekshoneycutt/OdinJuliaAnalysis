@@ -228,7 +228,8 @@ function nested_file(file, evidence, functions)
         evidence.test_coverage,
         evidence.interop_signatures,
         evidence.interop_pairs,
-        file.sql)
+        file.sql,
+        file.positional_initializers)
 end
 
 """Return every function nested under analyzed files."""

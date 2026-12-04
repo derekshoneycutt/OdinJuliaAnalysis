@@ -7,6 +7,84 @@ import "core:os"
 import "core:strings"
 import "core:testing"
 
+FLAT_SWITCH_TESTS :: []struct {body: string, eligible: bool, outside: int}{
+    {
+        body = "switch x {\ncase 1:\nreturn 1\ncase:\nreturn 0\n}",
+        eligible = true,
+        outside = 0,
+    },
+    {
+        body = "#partial switch x {\ncase 1:\nreturn 1\n}",
+        eligible = true,
+        outside = 0,
+    },
+    {
+        body = "switch x in y {\ncase int:\nreturn x\ncase:\nreturn 0\n}",
+        eligible = true,
+        outside = 0,
+    },
+    {
+        body = "#partial switch x in y {\ncase int:\nreturn x\n}",
+        eligible = true,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase 1:\n{{return 1}}\ncase:\n{}\n}",
+        eligible = true,
+        outside = 0,
+    },
+    {
+        body = "x := 0\nswitch y {\ncase:\nx = 1\n}\nreturn x",
+        eligible = true,
+        outside = 2,
+    },
+    {
+        body = "switch x {\ncase:\ncall(); other()\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\n{call(); other()}\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nif true {\nreturn\n}\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nfallthrough\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nreturn a && b\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nreturn a if b else c\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nreturn a or_else b\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\na &&= b\n}",
+        eligible = false,
+        outside = 0,
+    },
+    {
+        body = "switch x {\ncase:\nreturn\n}\nswitch y {\ncase:\nreturn\n}",
+        eligible = false,
+        outside = 0,
+    },
+}
+
 // Check parser-derived switch shape independently of Julia policy configuration.
 @(test)
 odin_engine_test_flat_switch :: proc(t: ^testing.T) {
@@ -18,24 +96,7 @@ odin_engine_test_flat_switch :: proc(t: ^testing.T) {
     }
     defer vmem.arena_destroy(&arena)
     allocator := vmem.arena_allocator(&arena)
-    cases: []struct {body: string, eligible: bool, outside: int} = {
-        {"switch x {\ncase 1:\nreturn 1\ncase:\nreturn 0\n}", true, 0},
-        {"#partial switch x {\ncase 1:\nreturn 1\n}", true, 0},
-        {"switch x in y {\ncase int:\nreturn x\ncase:\nreturn 0\n}", true, 0},
-        {"#partial switch x in y {\ncase int:\nreturn x\n}", true, 0},
-        {"switch x {\ncase 1:\n{{return 1}}\ncase:\n{}\n}", true, 0},
-        {"x := 0\nswitch y {\ncase:\nx = 1\n}\nreturn x", true, 2},
-        {"switch x {\ncase:\ncall(); other()\n}", false, 0},
-        {"switch x {\ncase:\n{call(); other()}\n}", false, 0},
-        {"switch x {\ncase:\nif true {\nreturn\n}\n}", false, 0},
-        {"switch x {\ncase:\nfallthrough\n}", false, 0},
-        {"switch x {\ncase:\nreturn a && b\n}", false, 0},
-        {"switch x {\ncase:\nreturn a if b else c\n}", false, 0},
-        {"switch x {\ncase:\nreturn a or_else b\n}", false, 0},
-        {"switch x {\ncase:\na &&= b\n}", false, 0},
-        {"switch x {\ncase:\nreturn\n}\nswitch y {\ncase:\nreturn\n}", false, 0},
-    }
-    for item in cases {
+    for item in FLAT_SWITCH_TESTS {
         verify_flat_switch_fixture(t, item.body, item.eligible, item.outside, allocator)
     }
 }
