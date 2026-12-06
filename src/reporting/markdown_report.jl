@@ -53,6 +53,7 @@ function write_markdown_positional_initializers(io, report)
     println(io, "| Explicit type | $(counts.explicit_type) |")
     println(io, "| Declared type | $(counts.declared_type) |")
     println(io, "| Direct-call parameter | $(counts.direct_call) |")
+    println(io, "| Return result | $(counts.return_result) |")
     println(io, "| Nested element | $(counts.nested_element) |")
     evidence = report.initializer_register
     if evidence !== nothing

@@ -192,6 +192,7 @@ function positional_initializer_totals(files)
         sum(item.explicit_type for item in counts),
         sum(item.declared_type for item in counts),
         sum(item.direct_call for item in counts),
+        sum(item.return_result for item in counts),
         sum(item.nested_element for item in counts))
 end
 

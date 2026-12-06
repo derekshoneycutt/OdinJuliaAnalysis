@@ -68,10 +68,10 @@ Naming policy is checked separately from this classification.
 | --- | --- |
 | Package | `OdinJuliaAnalysis` |
 | Package version | `0.1.0` |
-| Analysis schema | `4.9.0` |
+| Analysis schema | `4.10.0` |
 | Source statistics schema | `2.0.0` |
 | Extension API | `2.0.0` |
-| Native Odin schema | `3.17.0` |
+| Native Odin schema | `3.18.0` |
 | Native Odin engine | `0.22.0` |
 | Julia compatibility | `1.12` |
 | Built-in rules | 88 |
@@ -220,7 +220,7 @@ flowchart LR
 
     Model --> Policy[Response remapping and reviewed policies]
     Policy --> Statistics[Repository statistics]
-    Statistics --> Report[AnalysisReport schema 4.9.0]
+    Statistics --> Report[AnalysisReport schema 4.10.0]
     LocalStats --> StatsReport[SourceStatisticsReport schema 1.0.0]
     Report --> Text[Text report]
     Report --> JSON[JSON report]
@@ -539,19 +539,23 @@ layout admission or physical/aggregate function-line metrics.
 `ODIN-STRUCT-INITIALIZER-NAMED-FIELDS` reports nonempty positional struct literals
 only when their type is proven. It defaults to `Report`. Explicit and declared
 types, simple aliases (including `distinct`), nested array/slice elements, and
-arguments to unambiguous direct procedures can use declarations from supplied files.
+arguments to unambiguous direct procedures can use declarations from supplied
+files. A literal directly occupying one declared procedure result slot uses that
+slot's type, including either slot of an exact one-to-one result list.
 Empty and fully named literals are excluded from this check. Arrays, slices, and
 matrix rows are not struct violations.
 
 Unknown imports, shadowed names, conditional declarations, alias cycles, and
 indirect, overloaded, or polymorphic calls remain unresolved, not diagnostics.
+Mismatched returns and possible multi-value expression expansion also remain
+unresolved rather than inferring unproven slot mapping.
 No dependency crawling or compiler type checking is performed.
 The JSON file evidence and the positional coverage section report three counts:
 confirmed structs, confirmed non-structs, and unresolved positional candidates.
 These are candidate counts, not a promise of complete struct coverage.
 Unresolved candidates never affect exit status.
 Confirmed structs are also split by proof path: explicit type, declared type,
-direct-call parameter, or nested array/slice element.
+direct-call parameter, return result, or nested array/slice element.
 
 Reviewed type responses use `ReviewedInitializerPolicy` with a repository-relative
 package directory and exact declaration name. Policies may only select `Report` or
@@ -1164,6 +1168,8 @@ the same response envelope while serializing files before releasing their arenas
 Schema `4.9.0` adds positional initializer proof-path counts, run-level register
 evidence, and exact reviewed type-response application counts. Native schema
 `3.17.0` carries this evidence alongside the retained per-file stream.
+Schema `4.10.0` adds declared return-slot proofs to positional initializer
+coverage. Native schema `3.18.0` carries the additional proof-path count.
 
 | Generated path | Owner | Contents |
 | --- | --- | --- |

@@ -128,6 +128,7 @@ Positional_Proof :: enum {
     Explicit_Type,
     Declared_Type,
     Direct_Call,
+    Return_Result,
     Nested_Element,
 }
 
@@ -138,6 +139,7 @@ Positional_Counts :: struct {
     explicit_type: int,
     declared_type: int,
     direct_call: int,
+    return_result: int,
     nested_element: int,
 }
 
@@ -1495,16 +1497,71 @@ positional_declared_literal_type :: proc(
     return {}
 }
 
-// Infer direct typed values, call parameters, and supported nested array elements.
-positional_literal_type :: proc(
-    index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
-    if depth <= 0 {
+// Count expanded declared result slots without inferring multi-value expressions.
+positional_return_slot_count :: proc(results: ^ast.Field_List) -> int {
+    if results == nil {
+        return 0
+    }
+    count := 0
+    for field in results.list {
+        count += max(1, len(field.names))
+    }
+    return count
+}
+
+// Find the declared type at one exact, expanded result slot.
+positional_return_slot_type :: proc(
+    results: ^ast.Field_List, selected: int) -> ^ast.Expr {
+    slot := 0
+    for field in results.list {
+        count := max(1, len(field.names))
+        if selected >= slot && selected < slot+count {
+            return field.type
+        }
+        slot += count
+    }
+    return nil
+}
+
+// Resolve a direct return expression only against its innermost procedure.
+positional_return_type :: proc(
+    index: ^Positional_Index, statement: ^ast.Return_Stmt,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    procedure: ^ast.Proc_Lit
+    for parent := index.parents[cast(^ast.Node)statement];
+         parent != nil; parent = index.parents[parent] {
+        literal, found := parent.derived.(^ast.Proc_Lit)
+        if found {
+            procedure = literal
+            break
+        }
+    }
+    if procedure == nil || procedure.type == nil || depth <= 0 {
         return {}
     }
-    if literal.type != nil {
-        return positional_with_proof(
-            positional_type(index, literal.type, depth), .Explicit_Type)
+    slot_count := positional_return_slot_count(procedure.type.results)
+    if len(statement.results) != slot_count {
+        return {}
     }
+    selected := -1
+    for result, position in statement.results {
+        if result == node {
+            selected = position
+            break
+        }
+    }
+    result_type := positional_return_slot_type(
+        procedure.type.results, selected)
+    if result_type == nil {
+        return {}
+    }
+    return positional_with_proof(
+        positional_type(index, result_type, depth-1), .Return_Result)
+}
+
+// Resolve one direct literal parent context after transparent wrappers are removed.
+positional_parent_literal_type :: proc(
+    index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
     node: ^ast.Node = literal
     parent := index.parents[node]
     for parent != nil {
@@ -1528,8 +1585,23 @@ positional_literal_type :: proc(
         return positional_call_type(index, item, node, depth-1)
     case ^ast.Field_Value:
         return positional_named_call_type(index, item, node, depth)
+    case ^ast.Return_Stmt:
+        return positional_return_type(index, item, node, depth)
     }
     return {}
+}
+
+// Infer direct typed values, call parameters, returns, and nested array elements.
+positional_literal_type :: proc(
+    index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
+    if depth <= 0 {
+        return {}
+    }
+    if literal.type != nil {
+        return positional_with_proof(
+            positional_type(index, literal.type, depth), .Explicit_Type)
+    }
+    return positional_parent_literal_type(index, literal, depth)
 }
 
 // Resolve nested rows through local array syntax, including imported element types.
@@ -1591,6 +1663,8 @@ collect_positional_initializer :: proc(
         data.positional_counts.declared_type += 1
     case .Direct_Call:
         data.positional_counts.direct_call += 1
+    case .Return_Result:
+        data.positional_counts.return_result += 1
     case .Nested_Element:
         data.positional_counts.nested_element += 1
     }

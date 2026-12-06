@@ -49,9 +49,11 @@ end
         counts = only(values(result.positional_initializers))
         @test (counts.structs, counts.non_structs, counts.unresolved) == (4, 5, 4)
         @test (counts.explicit_type, counts.declared_type,
-            counts.direct_call, counts.nested_element) == (1, 1, 0, 2)
+            counts.direct_call, counts.return_result, counts.nested_element) ==
+            (1, 1, 0, 0, 2)
         @test sum((counts.explicit_type, counts.declared_type,
-            counts.direct_call, counts.nested_element)) == counts.structs
+            counts.direct_call, counts.return_result,
+            counts.nested_element)) == counts.structs
         register = result.initializer_register
         @test register.limit == 8 * 1024 * 1024
         @test 0 < register.high_water <= register.limit
@@ -156,6 +158,111 @@ end
             root; configuration=configured)
         @test reported.initializer_override_counts["Ignore"] == 0
         @test reported.initializer_override_counts["Report"] == 1
+    end
+end
+
+@testset "Return result type proofs" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        declaration = joinpath(model, "model.odin")
+        source = joinpath(caller, "returns.odin")
+        write(declaration, "package model\nPoint :: struct {x, y: int}\n")
+        write(source, """
+        package caller
+        import data "../model"
+        Alias :: data.Point
+        single :: proc() -> Alias {
+            return {1, 2}
+        }
+        mixed_first :: proc() -> (Alias, bool) {
+            return {3, 4}, true
+        }
+        mixed_second :: proc() -> (bool, Alias) {
+            return true, {5, 6}
+        }
+        grouped :: proc() -> (first, second: Alias) {
+            return {7, 8}, {9, 10}
+        }
+        coordinates :: proc() -> ([2]int, bool) {
+            return {11, 12}, true
+        }
+        points :: proc() -> [2]Alias {
+            return {{13, 14}, {15, 16}}
+        }
+        nested :: proc() -> [2]Alias {
+            inner :: proc() -> [2]int {
+                return {17, 18}
+            }
+            return {{19, 20}, {21, 22}}
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration])
+        counts = result.positional_initializers["caller/returns.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (9, 4, 0)
+        @test (counts.return_result, counts.nested_element) == (5, 4)
+        @test sum((counts.explicit_type, counts.declared_type,
+            counts.direct_call, counts.return_result,
+            counts.nested_element)) == counts.structs
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [5, 8, 11, 14, 14, 20, 20, 26, 26]
+        @test all(item -> item.allocation_target == "model" &&
+            item.subject == "Point", findings)
+        base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "returned-model-point", "model", "Point", Ignore,
+            "The return fixture reviews this compact model value.")
+        reviewed = with_initializer_policies(base, [policy])
+        suppressed = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration], reviewed)
+        ignored_findings = filter(
+            item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            suppressed.diagnostics)
+        @test length(ignored_findings) == 9
+        @test all(item -> item.response == Ignore, ignored_findings)
+        @test sum(item.structs for item in
+            values(suppressed.positional_initializers)) == 9
+    end
+end
+
+@testset "Ambiguous and independent return findings stay honest" begin
+    mktempdir() do root
+        path = joinpath(root, "returns.odin")
+        write(path, """
+        package fixture
+        Point :: struct {x, y: int}
+        mismatch :: proc() -> (Point, Point, bool) {
+            return {1, 2}, pair()
+        }
+        pair :: proc() -> (Point, bool) {
+            return {3, 4}, true
+        }
+        triple :: proc() -> (Point, Point, bool) {
+            return {5, 6}, {7, 8}, true
+        }
+        """)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path])
+        counts = only(values(result.positional_initializers))
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (3, 0, 1)
+        initializer_findings = filter(
+            item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test sort([item.line for item in initializer_findings]) == [7, 10, 10]
+        @test counts.return_result == 3
+        tuple_findings = filter(
+            item -> item.rule_id == "ODIN-RETURN-TUPLE",
+            result.diagnostics)
+        @test length(tuple_findings) == 2
+        @test Set([item.subject for item in tuple_findings]) ==
+            Set(["mismatch", "triple"])
     end
 end
 

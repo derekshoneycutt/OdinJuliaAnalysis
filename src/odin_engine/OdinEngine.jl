@@ -36,7 +36,7 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.17.0"
+const SCHEMA_VERSION = "3.18.0"
 const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
@@ -173,6 +173,7 @@ const OdinFileSummary = @NamedTuple begin
         explicit_type::Int,
         declared_type::Int,
         direct_call::Int,
+        return_result::Int,
         nested_element::Int,
     }
     findings::Vector{OdinFinding}
@@ -296,7 +297,7 @@ function append_file_summary!(analysis, root, summary, configuration)
     analysis.positional_initializers[source_path] = OdinPositionalCounts(
         counts.structs, counts.non_structs, counts.unresolved,
         counts.explicit_type, counts.declared_type,
-        counts.direct_call, counts.nested_element)
+        counts.direct_call, counts.return_result, counts.nested_element)
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,

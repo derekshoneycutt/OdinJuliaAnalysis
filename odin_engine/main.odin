@@ -10,7 +10,7 @@ import "core:odin/tokenizer"
 import "core:os"
 import "core:strings"
 
-SCHEMA_VERSION :: "3.17.0"
+SCHEMA_VERSION :: "3.18.0"
 ENGINE_VERSION :: "0.23.0"
 CLOSING_PAREN_MESSAGE :: "Closing `)` must share the final argument or parameter line."
 
