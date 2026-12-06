@@ -36,6 +36,8 @@ Registered_Type :: struct {
     alias_name: string,
     alias_binding: string,
     element_id: int,
+    first_field: int,
+    field_count: int,
     is_private: bool,
     conditional: bool,
     ambiguous: bool,
@@ -68,11 +70,30 @@ Registered_Parameter :: struct {
     array_id: int,
 }
 
+Registered_Field :: struct {
+    name: string,
+    reference: Registered_Type_Reference,
+    array_id: int,
+}
+
+Registered_Field_Range :: struct {
+    first: int,
+    count: int,
+    valid: bool,
+}
+
+Registered_Declaration_Facts :: struct {
+    reference: Registered_Type_Reference,
+    element_id: int,
+    fields: Registered_Field_Range,
+}
+
 Initializer_Register_Evidence :: struct {
     limit: uint,
     high_water: uint,
     declaration_count: int,
     parameter_count: int,
+    field_count: int,
 }
 
 Registered_Procedure :: struct {
@@ -94,6 +115,8 @@ Initializer_Register :: struct {
     procedures: [dynamic]Registered_Procedure,
     parameters: [dynamic][]Registered_Parameter,
     parameter_count: int,
+    fields: [dynamic][]Registered_Field,
+    field_count: int,
     exhausted: bool,
 }
 
@@ -130,6 +153,7 @@ Positional_Proof :: enum {
     Direct_Call,
     Return_Result,
     Nested_Element,
+    Named_Field,
 }
 
 Positional_Counts :: struct {
@@ -141,6 +165,7 @@ Positional_Counts :: struct {
     direct_call: int,
     return_result: int,
     nested_element: int,
+    named_field: int,
 }
 
 Positional_Binding :: struct {
@@ -236,6 +261,7 @@ initializer_register_init :: proc(
         types = make([dynamic][]Registered_Type, 0, allocator),
         procedures = make([dynamic]Registered_Procedure, 0, allocator),
         parameters = make([dynamic][]Registered_Parameter, 0, allocator),
+        fields = make([dynamic][]Registered_Field, 0, allocator),
     }
 }
 
@@ -271,6 +297,13 @@ initializer_append_chunked :: proc(
 initializer_parameter_at :: proc(
     register: ^Initializer_Register, index: int) -> ^Registered_Parameter {
     return &register.parameters[index / INITIALIZER_TYPE_CHUNK_SIZE][
+        index % INITIALIZER_TYPE_CHUNK_SIZE]
+}
+
+// Access a registered struct field by its zero-based index.
+initializer_field_at :: proc(
+    register: ^Initializer_Register, index: int) -> ^Registered_Field {
+    return &register.fields[index / INITIALIZER_TYPE_CHUNK_SIZE][
         index % INITIALIZER_TYPE_CHUNK_SIZE]
 }
 
@@ -588,6 +621,8 @@ initializer_register_declaration :: proc(
         alias_name = copied_alias,
         alias_binding = copied_binding,
         element_id = declaration.element_id,
+        first_field = declaration.first_field,
+        field_count = declaration.field_count,
         is_private = declaration.is_private,
         conditional = declaration.conditional,
     }
@@ -658,6 +693,80 @@ initializer_register_parameter :: proc(
     return initializer_append_chunked(
         Registered_Parameter, register, &register.parameters,
         &register.parameter_count, parameter) > 0
+}
+
+// Copy one direct, non-promoted struct field into the run-owned register.
+initializer_register_field :: proc(
+    data: ^Initializer_Prepass_Data,
+    field: ^ast.Field, name: string) -> bool {
+    register := data.register
+    reference := initializer_type_reference(field.type, 32)
+    type_name, type_ok := initializer_register_copy(register, reference.name)
+    binding, binding_ok := initializer_register_copy(register, reference.binding)
+    copied_name, name_ok := initializer_register_copy(register, name)
+    array_id := 0
+    if reference.kind == .Array {
+        array_id = initializer_register_element(
+            register, data.package_id, data.file_id, field.type, 32)
+    }
+    if !type_ok || !binding_ok || !name_ok || register.exhausted {
+        return false
+    }
+    entry: Registered_Field = {
+        name = copied_name,
+        reference = {
+            kind = reference.kind,
+            name = type_name,
+            binding = binding,
+        },
+        array_id = array_id,
+    }
+    return initializer_append_chunked(
+        Registered_Field, register, &register.fields,
+        &register.field_count, entry) > 0
+}
+
+// Locate direct struct syntax through transparent distinct declarations.
+initializer_struct_type :: proc(expression: ^ast.Expr) -> ^ast.Struct_Type {
+    if expression == nil {
+        return nil
+    }
+    #partial switch item in ast.unparen_expr(expression).derived {
+    case ^ast.Struct_Type:
+        return item
+    case ^ast.Distinct_Type:
+        return initializer_struct_type(item.type)
+    }
+    return nil
+}
+
+// Register grouped direct fields while leaving promoted fields unresolved.
+initializer_register_struct_fields :: proc(
+    data: ^Initializer_Prepass_Data, expression: ^ast.Expr) -> Registered_Field_Range {
+    structure := initializer_struct_type(expression)
+    if structure == nil || structure.fields == nil ||
+       structure.poly_params != nil || len(structure.where_clauses) > 0 {
+        return {
+            valid = true,
+        }
+    }
+    first := data.register.field_count
+    for field in structure.fields.list {
+        if .Using in field.flags {
+            continue
+        }
+        for name in field.names {
+            identifier, valid := identifier_name(name)
+            if valid && !initializer_register_field(data, field, identifier) {
+                return {}
+            }
+        }
+    }
+    return {
+        first = first,
+        count = data.register.field_count-first,
+        valid = true,
+    }
 }
 
 // Recognize non-array built-in aggregate forms that admit compound literals.
@@ -732,6 +841,58 @@ initializer_register_procedure :: proc(
     return len(register.procedures)
 }
 
+// Register direct field facts for eligible package struct declarations.
+initializer_declaration_fields :: proc(
+    data: ^Initializer_Prepass_Data, declaration: ^ast.Value_Decl,
+    reference: Registered_Type_Reference,
+    conditional: bool) -> Registered_Field_Range {
+    if conditional || declaration.is_mutable || declaration.type != nil ||
+       len(declaration.names) != 1 || len(declaration.values) != 1 ||
+       reference.kind != .Struct {
+        return {
+            valid = true,
+        }
+    }
+    return initializer_register_struct_fields(data, declaration.values[0])
+}
+
+// Build all compact facts for one eligible package declaration.
+initializer_prepass_facts :: proc(
+    data: ^Initializer_Prepass_Data, declaration: ^ast.Value_Decl,
+    conditional: bool) -> Registered_Declaration_Facts {
+    if conditional || declaration.is_mutable || declaration.type != nil ||
+       len(declaration.names) != 1 || len(declaration.values) != 1 {
+        return {
+            fields = {
+                valid = true,
+            },
+        }
+    }
+    facts: Registered_Declaration_Facts = {
+        reference = initializer_type_reference(declaration.values[0], 32),
+        fields = {
+            valid = true,
+        },
+    }
+    if facts.reference.kind == .Array {
+        element := initializer_array_element(declaration.values[0])
+        facts.element_id = initializer_register_element(
+            data.register, data.package_id, data.file_id, element, 32)
+    }
+    if procedure, is_procedure := declaration.values[0].derived.(^ast.Proc_Lit);
+       is_procedure {
+        facts.element_id = initializer_register_procedure(data, procedure)
+        if facts.element_id > 0 {
+            facts.reference.kind = .Procedure
+        }
+    }
+    if facts.reference.kind == .Struct {
+        facts.fields = initializer_declaration_fields(
+            data, declaration, facts.reference, conditional)
+    }
+    return facts
+}
+
 // Register every package binding so unknown and duplicate names remain blockers.
 initializer_prepass_declaration :: proc(
     data: ^Initializer_Prepass_Data, declaration: ^ast.Value_Decl) {
@@ -740,30 +901,19 @@ initializer_prepass_declaration :: proc(
     if !package_scope {
         return
     }
-    reference: Registered_Type_Reference
-    element_id := 0
     conditional = conditional || data.conditional_file
-    if !conditional && !declaration.is_mutable && len(declaration.names) == 1 &&
-       len(declaration.values) == 1 && declaration.type == nil {
-        reference = initializer_type_reference(declaration.values[0], 32)
-        if reference.kind == .Array {
-            element := initializer_array_element(declaration.values[0])
-            element_id = initializer_register_element(
-                data.register, data.package_id, data.file_id, element, 32)
-        }
-        if procedure, is_procedure := declaration.values[0].derived.(^ast.Proc_Lit);
-           is_procedure {
-            element_id = initializer_register_procedure(data, procedure)
-            if element_id > 0 {
-                reference.kind = .Procedure
-            }
-        }
+    facts := initializer_prepass_facts(data, declaration, conditional)
+    if !facts.fields.valid {
+        data.failed = true
+        return
     }
     for name_expression in declaration.names {
         name, valid := identifier_name(name_expression)
         entry := initializer_declaration_entry(
-            data, declaration, reference, element_id, conditional)
+            data, declaration, facts.reference, facts.element_id, conditional)
         entry.name = name
+        entry.first_field = facts.fields.first
+        entry.field_count = facts.fields.count
         if valid && !initializer_register_declaration(data.register, entry) {
             data.failed = true
             return
@@ -1400,13 +1550,10 @@ initializer_call_slot :: proc(
     return selected, selected_type
 }
 
-// Resolve a registered parameter in the procedure declaration's file and package.
-initializer_parameter_type :: proc(
-    index: ^Positional_Index, signature: Initializer_Call_Signature,
-    slot, depth: int) -> Positional_Type {
-    declaration := initializer_type_at(index.register, signature.declaration_id-1)^
-    parameter := initializer_parameter_at(index.register, signature.first_parameter+slot)
-    reference := parameter.reference
+// Resolve a copied field or parameter using its declaration file and package.
+initializer_reference_type :: proc(
+    register: ^Initializer_Register, declaration: ^Registered_Type,
+    reference: Registered_Type_Reference, array_id, depth: int) -> Positional_Type {
     #partial switch reference.kind {
     case .Struct:
         return {
@@ -1418,16 +1565,16 @@ initializer_parameter_type :: proc(
         }
     case .Array:
         return initializer_registered_node(
-            index.register, declaration.package_id, parameter.array_id, depth-1)
+            register, declaration.package_id, array_id, depth-1)
     case .Alias:
-        if initializer_has_using_import(index.register, declaration.file_id) {
+        if initializer_has_using_import(register, declaration.file_id) {
             return {}
         }
         return initializer_registered_type(
-            index.register, declaration.package_id, declaration.package_id,
+            register, declaration.package_id, declaration.package_id,
             reference.name, depth-1)
     case .Imported_Alias:
-        return initializer_registered_import_alias(index.register, {
+        return initializer_registered_import_alias(register, {
             package_id = declaration.package_id,
             file_id = declaration.file_id,
             alias_name = reference.name,
@@ -1435,6 +1582,17 @@ initializer_parameter_type :: proc(
         }, declaration.package_id, depth-1)
     }
     return {}
+}
+
+// Resolve a registered parameter in the procedure declaration's file and package.
+initializer_parameter_type :: proc(
+    index: ^Positional_Index, signature: Initializer_Call_Signature,
+    slot, depth: int) -> Positional_Type {
+    declaration := initializer_type_at(index.register, signature.declaration_id-1)^
+    parameter := initializer_parameter_at(index.register, signature.first_parameter+slot)
+    return initializer_reference_type(
+        index.register, &declaration,
+        parameter.reference, parameter.array_id, depth)
 }
 
 // Preserve the origin of a proof without changing its aggregate classification.
@@ -1483,6 +1641,95 @@ positional_named_call_type :: proc(
         return positional_call_type(index, call, node, depth-1)
     }
     return {}
+}
+
+// Resolve one exact direct field from an inline struct's current-file syntax.
+positional_local_field_type :: proc(
+    index: ^Positional_Index, base: Positional_Type,
+    name: string, depth: int) -> Positional_Type {
+    structure := initializer_struct_type(base.expression)
+    if structure == nil || structure.fields == nil ||
+       structure.poly_params != nil || len(structure.where_clauses) > 0 {
+        return {}
+    }
+    selected: ^ast.Expr
+    matches := 0
+    for field in structure.fields.list {
+        if .Using in field.flags {
+            continue
+        }
+        for field_name in field.names {
+            identifier, valid := identifier_name(field_name)
+            if valid && identifier == name {
+                selected = field.type
+                matches += 1
+            }
+        }
+    }
+    if matches != 1 {
+        return {}
+    }
+    return positional_type(index, selected, depth-1)
+}
+
+// Resolve one exact direct field from a registered canonical struct declaration.
+positional_registered_field_type :: proc(
+    index: ^Positional_Index, base: Positional_Type,
+    name: string, depth: int) -> Positional_Type {
+    if base.registered_id <= 0 || base.registered_id > index.register.type_count {
+        return {}
+    }
+    declaration := initializer_type_at(index.register, base.registered_id-1)^
+    selected := -1
+    for offset in 0..<declaration.field_count {
+        field_id := declaration.first_field + offset
+        if field_id < 0 || field_id >= index.register.field_count {
+            return {}
+        }
+        if initializer_field_at(index.register, field_id).name == name {
+            if selected >= 0 {
+                return {}
+            }
+            selected = field_id
+        }
+    }
+    if selected < 0 {
+        return {}
+    }
+    field := initializer_field_at(index.register, selected)
+    return initializer_reference_type(
+        index.register, &declaration, field.reference, field.array_id, depth)
+}
+
+// Resolve an initializer member only when its containing literal is a direct struct.
+positional_named_field_type :: proc(
+    index: ^Positional_Index, field: ^ast.Field_Value,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    if index.register == nil || field.value != node {
+        return {}
+    }
+    literal_node := index.parents[cast(^ast.Node)field]
+    if literal_node == nil {
+        return {}
+    }
+    literal, valid := literal_node.derived.(^ast.Comp_Lit)
+    if !valid {
+        return {}
+    }
+    name, named := identifier_name(field.field)
+    if !named {
+        return {}
+    }
+    base := positional_literal_type(index, literal, depth-1)
+    if base.kind != .Struct {
+        return {}
+    }
+    if base.expression != nil {
+        return positional_with_proof(
+            positional_local_field_type(index, base, name, depth), .Named_Field)
+    }
+    return positional_with_proof(
+        positional_registered_field_type(index, base, name, depth), .Named_Field)
 }
 
 // Resolve a typed declaration only for one of its direct values.
@@ -1584,7 +1831,11 @@ positional_parent_literal_type :: proc(
     case ^ast.Call_Expr:
         return positional_call_type(index, item, node, depth-1)
     case ^ast.Field_Value:
-        return positional_named_call_type(index, item, node, depth)
+        call_type := positional_named_call_type(index, item, node, depth)
+        if call_type.kind != .Unknown {
+            return call_type
+        }
+        return positional_named_field_type(index, item, node, depth)
     case ^ast.Return_Stmt:
         return positional_return_type(index, item, node, depth)
     }
@@ -1640,6 +1891,25 @@ positional_candidate :: proc(literal: ^ast.Comp_Lit) -> bool {
     return false
 }
 
+// Record the exclusive proof path for one confirmed positional struct.
+positional_count_struct_proof :: proc(
+    counts: ^Positional_Counts, proof: Positional_Proof) {
+    #partial switch proof {
+    case .Explicit_Type:
+        counts.explicit_type += 1
+    case .Declared_Type:
+        counts.declared_type += 1
+    case .Direct_Call:
+        counts.direct_call += 1
+    case .Return_Result:
+        counts.return_result += 1
+    case .Nested_Element:
+        counts.nested_element += 1
+    case .Named_Field:
+        counts.named_field += 1
+    }
+}
+
 // Unknown types contribute coverage counts but never style diagnostics.
 collect_positional_initializer :: proc(
     data: ^Analysis_Visitor_Data, literal: ^ast.Comp_Lit) {
@@ -1656,18 +1926,7 @@ collect_positional_initializer :: proc(
         return
     }
     data.positional_counts.structs += 1
-    #partial switch resolved.proof {
-    case .Explicit_Type:
-        data.positional_counts.explicit_type += 1
-    case .Declared_Type:
-        data.positional_counts.declared_type += 1
-    case .Direct_Call:
-        data.positional_counts.direct_call += 1
-    case .Return_Result:
-        data.positional_counts.return_result += 1
-    case .Nested_Element:
-        data.positional_counts.nested_element += 1
-    }
+    positional_count_struct_proof(data.positional_counts, resolved.proof)
     append_initializer_finding(data.findings, {
         rule_id = POSITIONAL_STRUCT_RULE,
         line = literal.open.line,
@@ -1687,5 +1946,6 @@ initializer_register_evidence :: proc(
         high_water = register.high_water,
         declaration_count = register.declaration_count,
         parameter_count = register.parameter_count,
+        field_count = register.field_count,
     }
 }

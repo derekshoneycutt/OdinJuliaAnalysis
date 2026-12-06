@@ -353,17 +353,19 @@ struct OdinPositionalCounts
     direct_call::Int
     return_result::Int
     nested_element::Int
+    named_field::Int
 end
 
 """Preserve aggregate evidence from analyzers predating proof-path counts."""
 OdinPositionalCounts(structs, non_structs, unresolved) =
-    OdinPositionalCounts(structs, non_structs, unresolved, 0, 0, 0, 0, 0)
+    OdinPositionalCounts(structs, non_structs, unresolved, 0, 0, 0, 0, 0, 0)
 
 struct OdinInitializerRegisterEvidence
     limit::Int
     high_water::Int
     declaration_count::Int
     parameter_count::Int
+    field_count::Int
 end
 
 struct FileAnalysis

@@ -667,7 +667,7 @@ function canonical_analysis_report(state)
     nested_files = canonical_analysis_files(state)
     override_counts = initializer_override_counts(state)
     return AnalysisReport(
-        "4.10.0",
+        "4.11.0",
         string(VERSION),
         state.root,
         string(state.configuration.profile),

@@ -68,10 +68,10 @@ Naming policy is checked separately from this classification.
 | --- | --- |
 | Package | `OdinJuliaAnalysis` |
 | Package version | `0.1.0` |
-| Analysis schema | `4.10.0` |
+| Analysis schema | `4.11.0` |
 | Source statistics schema | `2.0.0` |
 | Extension API | `2.0.0` |
-| Native Odin schema | `3.18.0` |
+| Native Odin schema | `3.19.0` |
 | Native Odin engine | `0.22.0` |
 | Julia compatibility | `1.12` |
 | Built-in rules | 88 |
@@ -220,7 +220,7 @@ flowchart LR
 
     Model --> Policy[Response remapping and reviewed policies]
     Policy --> Statistics[Repository statistics]
-    Statistics --> Report[AnalysisReport schema 4.10.0]
+    Statistics --> Report[AnalysisReport schema 4.11.0]
     LocalStats --> StatsReport[SourceStatisticsReport schema 1.0.0]
     Report --> Text[Text report]
     Report --> JSON[JSON report]
@@ -1170,6 +1170,9 @@ evidence, and exact reviewed type-response application counts. Native schema
 `3.17.0` carries this evidence alongside the retained per-file stream.
 Schema `4.10.0` adds declared return-slot proofs to positional initializer
 coverage. Native schema `3.18.0` carries the additional proof-path count.
+Schema `4.11.0` adds direct named-field proofs and retained field counts to
+positional initializer coverage. Native schema `3.19.0` carries the additional
+proof path and bounded-register evidence.
 
 | Generated path | Owner | Contents |
 | --- | --- | --- |

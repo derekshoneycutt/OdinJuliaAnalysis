@@ -36,7 +36,7 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.18.0"
+const SCHEMA_VERSION = "3.19.0"
 const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
@@ -57,6 +57,7 @@ const OdinInitializerRegister = @NamedTuple begin
     high_water::Int
     declaration_count::Int
     parameter_count::Int
+    field_count::Int
 end
 
 const OdinSeparatorEvidence = @NamedTuple begin
@@ -175,6 +176,7 @@ const OdinFileSummary = @NamedTuple begin
         direct_call::Int,
         return_result::Int,
         nested_element::Int,
+        named_field::Int,
     }
     findings::Vector{OdinFinding}
     separators::Vector{OdinSeparatorEvidence}
@@ -216,7 +218,8 @@ function analyze(
             Int(response.initializer_register.limit),
             Int(response.initializer_register.high_water),
             Int(response.initializer_register.declaration_count),
-            Int(response.initializer_register.parameter_count))))
+            Int(response.initializer_register.parameter_count),
+            Int(response.initializer_register.field_count))))
     for summary in response.files
         append_file_summary!(analysis, root, summary, configuration)
     end
@@ -297,7 +300,8 @@ function append_file_summary!(analysis, root, summary, configuration)
     analysis.positional_initializers[source_path] = OdinPositionalCounts(
         counts.structs, counts.non_structs, counts.unresolved,
         counts.explicit_type, counts.declared_type,
-        counts.direct_call, counts.return_result, counts.nested_element)
+        counts.direct_call, counts.return_result, counts.nested_element,
+        counts.named_field)
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,

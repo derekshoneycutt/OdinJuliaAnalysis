@@ -55,6 +55,7 @@ function write_markdown_positional_initializers(io, report)
     println(io, "| Direct-call parameter | $(counts.direct_call) |")
     println(io, "| Return result | $(counts.return_result) |")
     println(io, "| Nested element | $(counts.nested_element) |")
+    println(io, "| Named field | $(counts.named_field) |")
     evidence = report.initializer_register
     if evidence !== nothing
         println(io, "\n| Initializer register measure | Value |")
@@ -63,6 +64,7 @@ function write_markdown_positional_initializers(io, report)
         println(io, "| Hard limit bytes | $(evidence.limit) |")
         println(io, "| Declarations | $(evidence.declaration_count) |")
         println(io, "| Parameters | $(evidence.parameter_count) |")
+        println(io, "| Fields | $(evidence.field_count) |")
     end
     override_reports = report.initializer_override_counts["Report"]
     override_ignores = report.initializer_override_counts["Ignore"]

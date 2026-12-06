@@ -49,16 +49,18 @@ end
         counts = only(values(result.positional_initializers))
         @test (counts.structs, counts.non_structs, counts.unresolved) == (4, 5, 4)
         @test (counts.explicit_type, counts.declared_type,
-            counts.direct_call, counts.return_result, counts.nested_element) ==
-            (1, 1, 0, 0, 2)
+            counts.direct_call, counts.return_result, counts.nested_element,
+            counts.named_field) ==
+            (1, 1, 0, 0, 2, 0)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
-            counts.nested_element)) == counts.structs
+            counts.nested_element, counts.named_field)) == counts.structs
         register = result.initializer_register
         @test register.limit == 8 * 1024 * 1024
         @test 0 < register.high_water <= register.limit
         @test register.declaration_count > 0
         @test register.parameter_count >= 0
+        @test register.field_count >= 0
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test length(findings) == counts.structs
@@ -207,7 +209,7 @@ end
         @test (counts.return_result, counts.nested_element) == (5, 4)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
-            counts.nested_element)) == counts.structs
+            counts.nested_element, counts.named_field)) == counts.structs
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test sort([item.line for item in findings]) ==
@@ -263,6 +265,114 @@ end
         @test length(tuple_findings) == 2
         @test Set([item.subject for item in tuple_findings]) ==
             Set(["mismatch", "triple"])
+    end
+end
+
+@testset "Direct named struct fields prove nested initializer types" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        decoy = joinpath(root, "decoy")
+        api = joinpath(root, "api")
+        caller = joinpath(root, "caller")
+        foreach(mkpath, (model, decoy, api, caller))
+        model_source = joinpath(model, "model.odin")
+        decoy_source = joinpath(decoy, "decoy.odin")
+        api_source = joinpath(api, "api.odin")
+        source = joinpath(caller, "fields.odin")
+        write(model_source, """
+        package model
+        Point :: struct {x, y: int}
+        """)
+        write(decoy_source, """
+        package decoy
+        Point :: struct {x, y: int}
+        """)
+        write(api_source, """
+        package api
+        import shape "../model"
+        Embedded :: struct {inner: shape.Point}
+        Action :: enum {One}
+        Container :: struct {
+            bounds, alternate: shape.Point,
+            points: [2]shape.Point,
+            values: [2]int,
+            actions: bit_set[Action],
+            using embedded: Embedded,
+        }
+        """)
+        write(source, """
+        package caller
+        import api "../api"
+        import model "../model"
+        import shape "../decoy"
+        example :: proc() {
+            value: api.Container = {
+                bounds = {1, 2},
+                points = {{3, 4}, {5, 6}},
+                values = {7, 8},
+                actions = {.One},
+                embedded = {},
+            }
+            rows: [1]api.Container = {{
+                bounds = {11, 12},
+                points = {{13, 14}, {15, 16}},
+            }}
+            inline: struct {point: shape.Point} = {
+                point = {17, 18},
+            }
+            named: api.Container = {
+                bounds = model.Point{x = 1, y = 2},
+            }
+            _ = value
+            _ = rows
+            _ = inline
+            _ = named
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, api_source, model_source, decoy_source])
+        counts = result.positional_initializers["caller/fields.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (7, 5, 0)
+        @test (counts.nested_element, counts.named_field) == (4, 3)
+        @test sum((counts.explicit_type, counts.declared_type,
+            counts.direct_call, counts.return_result,
+            counts.nested_element, counts.named_field)) == counts.structs
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [7, 8, 8, 14, 15, 15, 18]
+        @test all(item -> item.allocation_target == "model" &&
+            item.subject == "Point", findings[1:6])
+        @test findings[7].allocation_target == "decoy"
+        @test findings[7].subject == "Point"
+        @test result.initializer_register.field_count >= 6
+        base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "nested-model-point", "model", "Point", Ignore,
+            "The field fixture reviews this compact model value.")
+        reviewed = with_initializer_policies(base, [policy])
+        suppressed = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, api_source, model_source, decoy_source], reviewed)
+        suppressed_findings = filter(
+            item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            suppressed.diagnostics)
+        @test count(item -> item.response == Ignore, suppressed_findings) == 6
+        @test all(item -> item.response == Fail, suppressed_findings[7:end])
+        promoted = joinpath(caller, "promoted.odin")
+        write(promoted, """
+        package caller
+        import api "../api"
+        example :: proc() {
+            value: api.Container = {inner = {1, 2}}
+        }
+        """)
+        promoted_result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [promoted, api_source, model_source, decoy_source])
+        promoted_counts = promoted_result.positional_initializers["caller/promoted.odin"]
+        @test (promoted_counts.structs, promoted_counts.unresolved) == (0, 1)
     end
 end
 
@@ -469,6 +579,15 @@ end
         @test process.exitcode != 0
         @test occursin("register exhausted its 4096-byte limit",
             String(take!(stderr)))
+        field_source = joinpath(root, "fields.odin")
+        write(field_source, "package fixture\nLarge :: struct {\n" *
+            join(("    field_$i: int,\n" for i in 1:100), "") * "}\n")
+        field_stderr = IOBuffer()
+        field_process = run(pipeline(ignorestatus(`$engine $field_source`);
+            stdout=devnull, stderr=field_stderr))
+        @test field_process.exitcode != 0
+        @test occursin("register exhausted its 4096-byte limit",
+            String(take!(field_stderr)))
     end
 end
 

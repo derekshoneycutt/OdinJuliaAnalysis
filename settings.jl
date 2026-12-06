@@ -305,8 +305,8 @@ AnalysisSettings(
                 allocator_source="allocator",
                 certainty=:definite,
                 response=Ignore,
-                minimum_matches=6,
-                maximum_matches=6),
+                minimum_matches=7,
+                maximum_matches=7),
             ReviewedAllocationPolicy(
                 "initializer-register-file-growth",
                 "odin_engine/positional_initializers.odin",
