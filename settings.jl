@@ -308,6 +308,36 @@ AnalysisSettings(
                 minimum_matches=7,
                 maximum_matches=7),
             ReviewedAllocationPolicy(
+                "initializer-value-binding-storage",
+                "odin_engine/positional_initializers.odin",
+                "index_positional_file",
+                :custom,
+                "Assignment value bindings are file-scratch storage owned by the index.";
+                operation="make",
+                allocator_source="allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-value-binding-growth",
+                "odin_engine/positional_initializers.odin",
+                "positional_index_value_declaration",
+                :dynamic_growth,
+                "File-scratch bindings retire when the indexed source file completes.";
+                operation="append",
+                target="index.value_bindings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-parameter-binding-growth",
+                "odin_engine/positional_initializers.odin",
+                "positional_index_parameter",
+                :dynamic_growth,
+                "File-scratch parameter bindings retire when the indexed source completes.";
+                operation="append",
+                target="index.value_bindings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
                 "initializer-register-file-growth",
                 "odin_engine/positional_initializers.odin",
                 "initializer_register_file",

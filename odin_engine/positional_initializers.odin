@@ -154,6 +154,7 @@ Positional_Proof :: enum {
     Return_Result,
     Nested_Element,
     Named_Field,
+    Assignment_Target,
 }
 
 Positional_Counts :: struct {
@@ -166,6 +167,7 @@ Positional_Counts :: struct {
     return_result: int,
     nested_element: int,
     named_field: int,
+    assignment_target: int,
 }
 
 Positional_Binding :: struct {
@@ -173,9 +175,18 @@ Positional_Binding :: struct {
     value: ^ast.Expr,
 }
 
+Positional_Value_Binding :: struct {
+    name: string,
+    scope: ^ast.Node,
+    declaration: ^ast.Node,
+    type: ^ast.Expr,
+    parameter: bool,
+}
+
 Positional_Index :: struct {
     parents: map[^ast.Node]^ast.Node,
     bindings: map[string]Positional_Binding,
+    value_bindings: [dynamic]Positional_Value_Binding,
     parent: ^ast.Node,
     register: ^Initializer_Register,
     file_id: int,
@@ -1037,6 +1048,7 @@ index_positional_file :: proc(
         file_id = -1,
         package_id = -1,
         register = register,
+        value_bindings = make([dynamic]Positional_Value_Binding, 0, allocator),
     }
     if register != nil {
         normalized, valid := initializer_normalize_path(file.fullpath, allocator)
@@ -1101,6 +1113,83 @@ positional_index_declaration :: proc(
     }
 }
 
+// Retain only a locally provable type syntax for assignment root lookup.
+positional_declaration_value_type :: proc(
+    declaration: ^ast.Value_Decl) -> ^ast.Expr {
+    if declaration.type != nil {
+        return declaration.type
+    }
+    if len(declaration.names) != 1 || len(declaration.values) != 1 {
+        return nil
+    }
+    literal, valid := ast.unparen_expr(
+        declaration.values[0]).derived.(^ast.Comp_Lit)
+    if !valid {
+        return nil
+    }
+    return literal.type
+}
+
+// Index assignment roots without letting same-named sibling procedures collide.
+positional_index_value_declaration :: proc(
+    index: ^Positional_Index, declaration: ^ast.Value_Decl) {
+    scope := positional_declaration_scope(
+        index, cast(^ast.Node)declaration)
+    if scope == nil {
+        return
+    }
+    if _, file_scope := scope.derived.(^ast.File); file_scope {
+        return
+    }
+    value_type := positional_declaration_value_type(declaration)
+    for name in declaration.names {
+        identifier, valid := identifier_name(name)
+        if !valid {
+            continue
+        }
+        append(&index.value_bindings, Positional_Value_Binding{
+            name = identifier,
+            scope = scope,
+            declaration = cast(^ast.Node)declaration,
+            type = value_type,
+        })
+    }
+}
+
+// Index a procedure parameter only while its field belongs to that procedure's params.
+positional_index_parameter :: proc(
+    index: ^Positional_Index, field: ^ast.Field) {
+    procedure: ^ast.Proc_Lit
+    field_list: ^ast.Field_List
+    for parent := index.parents[cast(^ast.Node)field];
+         parent != nil; parent = index.parents[parent] {
+        #partial switch item in parent.derived {
+        case ^ast.Field_List:
+            field_list = item
+        case ^ast.Proc_Lit:
+            procedure = item
+            break
+        }
+    }
+    if procedure == nil || procedure.type == nil ||
+       field_list != procedure.type.params {
+        return
+    }
+    for name in field.names {
+        identifier, valid := identifier_name(name)
+        if !valid {
+            continue
+        }
+        append(&index.value_bindings, Positional_Value_Binding{
+            name = identifier,
+            scope = cast(^ast.Node)procedure,
+            declaration = cast(^ast.Node)field,
+            type = field.type,
+            parameter = true,
+        })
+    }
+}
+
 // Record local parents and declarations for conservative shadow handling.
 visit_positional_index :: proc(
     visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visitor {
@@ -1114,10 +1203,12 @@ visit_positional_index :: proc(
     #partial switch item in node.derived {
     case ^ast.Value_Decl:
         positional_index_declaration(index, item)
+        positional_index_value_declaration(index, item)
     case ^ast.Field:
         for name in item.names {
             positional_bind_name(index, name, {})
         }
+        positional_index_parameter(index, item)
     case ^ast.Range_Stmt:
         for name in item.vals {
             positional_bind_name(index, name, {})
@@ -1732,6 +1823,142 @@ positional_named_field_type :: proc(
         positional_registered_field_type(index, base, name, depth), .Named_Field)
 }
 
+// Resolve a direct field without attaching initializer-specific proof metadata.
+positional_direct_field_type :: proc(
+    index: ^Positional_Index, base: Positional_Type,
+    name: string, depth: int) -> Positional_Type {
+    if base.kind != .Struct {
+        return {}
+    }
+    if base.expression != nil {
+        return positional_local_field_type(index, base, name, depth)
+    }
+    return positional_registered_field_type(index, base, name, depth)
+}
+
+// Return the nearest visible value scope distance, or -1 when it is not visible.
+positional_value_scope_distance :: proc(
+    index: ^Positional_Index, reference: ^ast.Node, scope: ^ast.Node) -> int {
+    distance := 0
+    for node := index.parents[reference]; node != nil; node = index.parents[node] {
+        if node == scope {
+            return distance
+        }
+        distance += 1
+    }
+    return -1
+}
+
+// Select the nearest visible assignment binding before its type is interpreted.
+positional_selected_value_binding :: proc(
+    index: ^Positional_Index, identifier: ^ast.Ident) -> (int, bool) {
+    best := -1
+    best_distance := max(int)
+    latest_offset := -1
+    ambiguous := false
+    for binding, candidate in index.value_bindings {
+        if binding.name != identifier.name {
+            continue
+        }
+        distance := positional_value_scope_distance(
+            index, cast(^ast.Node)identifier, binding.scope)
+        if distance < 0 {
+            continue
+        }
+        if !binding.parameter &&
+           binding.declaration.pos.offset >= identifier.pos.offset {
+            continue
+        }
+        if distance < best_distance {
+            best, best_distance = candidate, distance
+            latest_offset = binding.declaration.pos.offset
+            ambiguous = false
+        } else if distance == best_distance {
+            if binding.declaration.pos.offset > latest_offset {
+                best = candidate
+                latest_offset = binding.declaration.pos.offset
+                ambiguous = false
+            } else if binding.declaration.pos.offset == latest_offset {
+                ambiguous = true
+            }
+        }
+    }
+    valid := best >= 0 && !ambiguous
+    return valid ? best : -1, valid
+}
+
+// Resolve one nearest assignment root, treating unsupported nearer bindings as blockers.
+positional_value_binding_type :: proc(
+    index: ^Positional_Index, identifier: ^ast.Ident, depth: int) -> Positional_Type {
+    best, valid := positional_selected_value_binding(index, identifier)
+    if !valid {
+        return {}
+    }
+    return positional_type(index, index.value_bindings[best].type, depth-1)
+}
+
+// Follow explicit pointer syntax available in the current file.
+positional_pointer_type :: proc(
+    index: ^Positional_Index, base: Positional_Type, depth: int) -> Positional_Type {
+    if base.expression == nil || depth <= 0 {
+        return {}
+    }
+    #partial switch item in ast.unparen_expr(base.expression).derived {
+    case ^ast.Pointer_Type:
+        return positional_type(index, item.elem, depth-1)
+    }
+    return {}
+}
+
+// Walk one assignment destination from root binding to exact terminal type.
+positional_assignment_target_type :: proc(
+    index: ^Positional_Index, target: ^ast.Expr, depth: int) -> Positional_Type {
+    if target == nil || depth <= 0 {
+        return {}
+    }
+    expression := ast.unparen_expr(target)
+    #partial switch item in expression.derived {
+    case ^ast.Ident:
+        return positional_value_binding_type(index, item, depth)
+    case ^ast.Selector_Expr:
+        base := positional_assignment_target_type(index, item.expr, depth-1)
+        return positional_direct_field_type(index, base, item.field.name, depth-1)
+    case ^ast.Index_Expr:
+        base := positional_assignment_target_type(index, item.expr, depth-1)
+        return positional_array_type(index, base, depth-1)
+    case ^ast.Deref_Expr:
+        base := positional_assignment_target_type(index, item.expr, depth-1)
+        return positional_pointer_type(index, base, depth-1)
+    }
+    return {}
+}
+
+// Match a plain-assignment RHS to its exact destination slot.
+positional_assignment_type :: proc(
+    index: ^Positional_Index, statement: ^ast.Assign_Stmt,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    if statement.op.kind != .Eq ||
+       len(statement.lhs) != len(statement.rhs) ||
+       len(statement.rhs) == 0 {
+        return {}
+    }
+    selected := -1
+    for value, slot in statement.rhs {
+        if value == node {
+            if selected >= 0 {
+                return {}
+            }
+            selected = slot
+        }
+    }
+    if selected < 0 {
+        return {}
+    }
+    return positional_with_proof(
+        positional_assignment_target_type(index, statement.lhs[selected], depth),
+        .Assignment_Target)
+}
+
 // Resolve a typed declaration only for one of its direct values.
 positional_declared_literal_type :: proc(
     index: ^Positional_Index, declaration: ^ast.Value_Decl,
@@ -1807,8 +2034,8 @@ positional_return_type :: proc(
 }
 
 // Resolve one direct literal parent context after transparent wrappers are removed.
-positional_parent_literal_type :: proc(
-    index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
+positional_literal_parent :: proc(
+    index: ^Positional_Index, literal: ^ast.Comp_Lit) -> (^ast.Node, ^ast.Node) {
     node: ^ast.Node = literal
     parent := index.parents[node]
     for parent != nil {
@@ -1817,6 +2044,13 @@ positional_parent_literal_type :: proc(
         }
         node, parent = parent, index.parents[parent]
     }
+    return node, parent
+}
+
+// Resolve one direct literal parent context after transparent wrappers are removed.
+positional_parent_literal_type :: proc(
+    index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
+    node, parent := positional_literal_parent(index, literal)
     if parent == nil {
         return {}
     }
@@ -1838,6 +2072,8 @@ positional_parent_literal_type :: proc(
         return positional_named_field_type(index, item, node, depth)
     case ^ast.Return_Stmt:
         return positional_return_type(index, item, node, depth)
+    case ^ast.Assign_Stmt:
+        return positional_assignment_type(index, item, node, depth)
     }
     return {}
 }
@@ -1907,6 +2143,8 @@ positional_count_struct_proof :: proc(
         counts.nested_element += 1
     case .Named_Field:
         counts.named_field += 1
+    case .Assignment_Target:
+        counts.assignment_target += 1
     }
 }
 

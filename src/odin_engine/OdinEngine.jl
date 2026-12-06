@@ -36,7 +36,7 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.19.0"
+const SCHEMA_VERSION = "3.20.0"
 const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
@@ -177,6 +177,7 @@ const OdinFileSummary = @NamedTuple begin
         return_result::Int,
         nested_element::Int,
         named_field::Int,
+        assignment_target::Int,
     }
     findings::Vector{OdinFinding}
     separators::Vector{OdinSeparatorEvidence}
@@ -301,7 +302,7 @@ function append_file_summary!(analysis, root, summary, configuration)
         counts.structs, counts.non_structs, counts.unresolved,
         counts.explicit_type, counts.declared_type,
         counts.direct_call, counts.return_result, counts.nested_element,
-        counts.named_field)
+        counts.named_field, counts.assignment_target)
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,

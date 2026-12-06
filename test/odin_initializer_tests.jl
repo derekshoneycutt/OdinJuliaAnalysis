@@ -50,11 +50,12 @@ end
         @test (counts.structs, counts.non_structs, counts.unresolved) == (4, 5, 4)
         @test (counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result, counts.nested_element,
-            counts.named_field) ==
-            (1, 1, 0, 0, 2, 0)
+            counts.named_field, counts.assignment_target) ==
+            (1, 1, 0, 0, 2, 0, 0)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
-            counts.nested_element, counts.named_field)) == counts.structs
+            counts.nested_element, counts.named_field,
+            counts.assignment_target)) == counts.structs
         register = result.initializer_register
         @test register.limit == 8 * 1024 * 1024
         @test 0 < register.high_water <= register.limit
@@ -209,7 +210,8 @@ end
         @test (counts.return_result, counts.nested_element) == (5, 4)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
-            counts.nested_element, counts.named_field)) == counts.structs
+            counts.nested_element, counts.named_field,
+            counts.assignment_target)) == counts.structs
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test sort([item.line for item in findings]) ==
@@ -337,7 +339,8 @@ end
         @test (counts.nested_element, counts.named_field) == (4, 3)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
-            counts.nested_element, counts.named_field)) == counts.structs
+            counts.nested_element, counts.named_field,
+            counts.assignment_target)) == counts.structs
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test sort([item.line for item in findings]) ==
@@ -373,6 +376,92 @@ end
             root, [promoted, api_source, model_source, decoy_source])
         promoted_counts = promoted_result.positional_initializers["caller/promoted.odin"]
         @test (promoted_counts.structs, promoted_counts.unresolved) == (0, 1)
+    end
+end
+
+@testset "Assignment destinations prove positional initializer types" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        declaration = joinpath(model, "model.odin")
+        source = joinpath(caller, "assignments.odin")
+        write(declaration, """
+        package model
+        Point :: struct {x, y: int}
+        Action :: enum {One}
+        Item :: struct {
+            value: Point,
+            values: [2]int,
+        }
+        Root :: struct {
+            direct: Point,
+            items: [2]Item,
+            pointer: ^Point,
+            actions: bit_set[Action],
+        }
+        """)
+        write(source, """
+        package caller
+        import model "../model"
+        fresh :: proc() -> model.Root { return {} }
+        assign :: proc(
+            root: ^model.Root, pointer: ^model.Point, index: int) {
+            root^.direct = ({1, 2})
+            root^.items[index].value = {3, 4}
+            pointer^ = {5, 6}
+            root^.items[index].values = {7, 8}
+            root^.pointer^ = {9, 10}
+            first, second: model.Point
+            first, second = {11, 12}, {13, 14}
+            inferred := model.Root{}
+            inferred.direct = {15, 16}
+            root^ = {
+                direct = {17, 18},
+                items = {{value = {19, 20}}, {value = {21, 22}}},
+                actions = {.One},
+            }
+            derived := fresh()
+            derived.direct = {23, 24}
+            shadow: model.Point
+            shadow = {25, 26}
+            {
+                shadow := fresh()
+                shadow.direct = {27, 28}
+            }
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration])
+        counts = result.positional_initializers["caller/assignments.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (10, 3, 3)
+        @test (counts.assignment_target, counts.named_field,
+            counts.nested_element) == (7, 3, 0)
+        @test sum((counts.explicit_type, counts.declared_type,
+            counts.direct_call, counts.return_result,
+            counts.nested_element, counts.named_field,
+            counts.assignment_target)) == counts.structs
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [6, 7, 8, 12, 12, 14, 16, 17, 17, 23]
+        @test all(item -> item.allocation_target == "model" &&
+            item.subject == "Point", findings)
+        base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "assigned-model-point", "model", "Point", Report,
+            "The assignment fixture reviews this compact model value.")
+        reviewed = with_initializer_policies(base, [policy])
+        suppressed = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration], reviewed)
+        assigned = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            suppressed.diagnostics)
+        @test all(item -> item.response == Report, assigned)
+        @test all(item -> item.reviewed_policy_id == policy.id, assigned)
     end
 end
 

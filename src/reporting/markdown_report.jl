@@ -48,14 +48,7 @@ function write_markdown_positional_initializers(io, report)
     println(io, "| Confirmed struct | $(counts.structs) |")
     println(io, "| Confirmed non-struct | $(counts.non_structs) |")
     println(io, "| Unresolved (not findings) | $(counts.unresolved) |")
-    println(io, "\n| Confirmed struct proof path | Candidates |")
-    println(io, "| --- | ---: |")
-    println(io, "| Explicit type | $(counts.explicit_type) |")
-    println(io, "| Declared type | $(counts.declared_type) |")
-    println(io, "| Direct-call parameter | $(counts.direct_call) |")
-    println(io, "| Return result | $(counts.return_result) |")
-    println(io, "| Nested element | $(counts.nested_element) |")
-    println(io, "| Named field | $(counts.named_field) |")
+    write_markdown_positional_proof_paths(io, counts)
     evidence = report.initializer_register
     if evidence !== nothing
         println(io, "\n| Initializer register measure | Value |")
@@ -75,6 +68,19 @@ function write_markdown_positional_initializers(io, report)
     println(io, "\nCross-file, confirmed-only classification.")
     println(io, "Empty and fully named literals are excluded.")
     println(io, "Unresolved candidates never affect exit status.")
+end
+
+"""Write each exclusive confirmed-struct initializer proof path."""
+function write_markdown_positional_proof_paths(io, counts)
+    println(io, "\n| Confirmed struct proof path | Candidates |")
+    println(io, "| --- | ---: |")
+    println(io, "| Explicit type | $(counts.explicit_type) |")
+    println(io, "| Declared type | $(counts.declared_type) |")
+    println(io, "| Direct-call parameter | $(counts.direct_call) |")
+    println(io, "| Return result | $(counts.return_result) |")
+    println(io, "| Nested element | $(counts.nested_element) |")
+    println(io, "| Named field | $(counts.named_field) |")
+    println(io, "| Assignment target | $(counts.assignment_target) |")
 end
 
 """Identify active structural exemptions without hiding other procedure findings."""
