@@ -18,8 +18,10 @@ using ..OdinJuliaAnalysis: OdinSpacingSettings
 using ..OdinJuliaAnalysis: ImportBinding
 using ..OdinJuliaAnalysis: InteropSignature
 using ..OdinJuliaAnalysis: OdinPositionalCounts
+using ..OdinJuliaAnalysis: OdinInitializerRegisterEvidence
 using ..OdinJuliaAnalysis: ReferenceRecord
 using ..OdinJuliaAnalysis: configured_diagnostic
+using ..OdinJuliaAnalysis: configured_initializer_diagnostic
 using ..OdinJuliaAnalysis: diagnostic_with_response
 using ..OdinJuliaAnalysis: executable_source_lines
 using ..OdinJuliaAnalysis: source_comment_lines
@@ -34,7 +36,8 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.16.0"
+const SCHEMA_VERSION = "3.17.0"
+const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
     rule_id::String
@@ -47,6 +50,13 @@ const OdinFinding = @NamedTuple begin
     target::String
     allocator_source::String
     certainty::String
+end
+
+const OdinInitializerRegister = @NamedTuple begin
+    limit::Int
+    high_water::Int
+    declaration_count::Int
+    parameter_count::Int
 end
 
 const OdinSeparatorEvidence = @NamedTuple begin
@@ -156,7 +166,15 @@ const OdinFileSummary = @NamedTuple begin
     syntax_errors::Int
     syntax_warnings::Int
     struct_count::Int
-    positional_initializers::@NamedTuple{structs::Int, non_structs::Int, unresolved::Int}
+    positional_initializers::@NamedTuple{
+        structs::Int,
+        non_structs::Int,
+        unresolved::Int,
+        explicit_type::Int,
+        declared_type::Int,
+        direct_call::Int,
+        nested_element::Int,
+    }
     findings::Vector{OdinFinding}
     separators::Vector{OdinSeparatorEvidence}
     initializers::Vector{OdinInitializer}
@@ -173,6 +191,7 @@ const OdinEngineResponse = @NamedTuple begin
     schema_version::String
     engine_version::String
     files::Vector{OdinFileSummary}
+    initializer_register::OdinInitializerRegister
 end
 
 """Return syntax diagnostics from parser-backed Odin analysis."""
@@ -191,6 +210,12 @@ function analyze(
     isempty(files) && return empty_analysis()
     response = analyze_files(files)
     analysis = empty_analysis()
+    analysis = merge(analysis, (;
+        initializer_register=OdinInitializerRegisterEvidence(
+            Int(response.initializer_register.limit),
+            Int(response.initializer_register.high_water),
+            Int(response.initializer_register.declaration_count),
+            Int(response.initializer_register.parameter_count))))
     for summary in response.files
         append_file_summary!(analysis, root, summary, configuration)
     end
@@ -259,7 +284,8 @@ function empty_analysis()
         resource_events=Diagnostic[],
         interop_signatures=InteropSignature[],
         struct_counts=Dict{String, Int}(),
-        positional_initializers=Dict{String, OdinPositionalCounts}())
+        positional_initializers=Dict{String, OdinPositionalCounts}(),
+        initializer_register=nothing)
 end
 
 """Append all canonical facts from one native Odin file summary."""
@@ -268,7 +294,9 @@ function append_file_summary!(analysis, root, summary, configuration)
     analysis.struct_counts[source_path] = Int(summary.struct_count)
     counts = summary.positional_initializers
     analysis.positional_initializers[source_path] = OdinPositionalCounts(
-        counts.structs, counts.non_structs, counts.unresolved)
+        counts.structs, counts.non_structs, counts.unresolved,
+        counts.explicit_type, counts.declared_type,
+        counts.direct_call, counts.nested_element)
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,
@@ -422,9 +450,13 @@ function append_summary_analysis!(
         raw_diagnostic = backend_diagnostic(root, summary, finding, configuration)
         startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-") &&
             push!(resource_events, raw_diagnostic)
-        diagnostic = startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-") ?
-            configured_allocation_diagnostic(configuration, raw_diagnostic) :
+        diagnostic = if startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-")
+            configured_allocation_diagnostic(configuration, raw_diagnostic)
+        elseif raw_diagnostic.rule_id == POSITIONAL_STRUCT_RULE
+            configured_initializer_diagnostic(configuration, raw_diagnostic)
+        else
             configured_diagnostic(configuration, raw_diagnostic)
+        end
         diagnostic === nothing || push!(diagnostics, diagnostic)
     end
     append!(diagnostics, naming_diagnostics(root, summary, configuration))
@@ -807,6 +839,10 @@ function backend_diagnostic(root, summary, finding, configuration)
         String(finding.rule_id),
         allocator_source,
         configuration)
+    target = optional_string(finding, :target)
+    if rule_id == POSITIONAL_STRUCT_RULE && target !== nothing
+        target = repository_path(String(target), root)
+    end
     return Diagnostic(
         rule_id,
         Ignore,
@@ -822,7 +858,7 @@ function backend_diagnostic(root, summary, finding, configuration)
         allocator_source,
         optional_string(finding, :certainty),
         optional_string(finding, :procedure),
-        optional_string(finding, :target),
+        target,
         nothing,
         nothing)
 end

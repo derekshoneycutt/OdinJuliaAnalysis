@@ -5,7 +5,7 @@ export AnalysisSettings, AnalysisThresholds, FindingResponse, Ignore, Report, Wa
 export AllocationResponseOverride, AllocationSettings, AllocatorSourcePattern
 export ReviewedAllocationPolicy
 export KnownAllocatingProcedure, ReportSettings, RuleSetting, ScanProfile
-export ReviewedDiagnosticPolicy
+export ReviewedDiagnosticPolicy, ReviewedInitializerPolicy
 export OdinBuildSettings, OdinBuildTarget
 export ReturnTupleSettings
 export ParameterCountSettings
@@ -13,6 +13,7 @@ export FunctionMetricSettings, ResponseThresholds, ReviewedComplexity
 export AnalysisExtension, AnalysisPhase
 export AfterDiscovery, AfterLanguageAnalysis, AfterRepositoryAnalysis
 export AnalysisContext, ExtensionResult, RuleDefinition
+export OdinInitializerRegisterEvidence
 export CallEdge, CallRoot, CloneCandidate, CloneGroup, CloneOccurrence, DeclarationRecord
 export ResourceLifetimeSummary
 export SecurityBoundaryPath
@@ -545,6 +546,7 @@ function run_odin_analysis!(
         append!(state.interop_signatures, odin_analysis.interop_signatures)
         merge!(state.struct_counts, odin_analysis.struct_counts)
         merge!(state.positional_initializers, odin_analysis.positional_initializers)
+        state.initializer_register[] = odin_analysis.initializer_register
         push!(state.engines, EngineStatus("odin", "complete", nothing))
     catch error
         push!(state.engines, EngineStatus("odin", "failed", sprint(showerror, error)))
@@ -663,8 +665,9 @@ end
 """Construct the canonical report from fully analyzed repository state."""
 function canonical_analysis_report(state)
     nested_files = canonical_analysis_files(state)
+    override_counts = initializer_override_counts(state)
     return AnalysisReport(
-        "4.8.0",
+        "4.9.0",
         string(VERSION),
         state.root,
         string(state.configuration.profile),
@@ -686,7 +689,23 @@ function canonical_analysis_report(state)
         state.extension_results,
         state.rule_summaries,
         state.exit_code,
+        state.initializer_register[],
+        override_counts,
         state.sqlite_validation[])
+end
+
+"""Count exact initializer type overrides after diagnostic filtering."""
+function initializer_override_counts(state)
+    ids = Set(policy.id for policy in
+        state.configuration.report.reviewed_initializer_types)
+    diagnostics = Iterators.flatten((state.diagnostics, state.ignored.diagnostics))
+    counts = Dict{String, Int}("Report" => 0, "Ignore" => 0)
+    for diagnostic in diagnostics
+        diagnostic.rule_id == "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS" || continue
+        diagnostic.reviewed_policy_id in ids || continue
+        counts[string(diagnostic.response)] += 1
+    end
+    return counts
 end
 
 """Nest all source-owned evidence for the canonical report."""
@@ -750,6 +769,8 @@ function repository_analysis_state()
         interop_pairs=InteropBridgePair[],
         struct_counts=Dict{String, Int}(),
         positional_initializers=Dict{String, OdinPositionalCounts}(),
+        initializer_register=Ref{
+            Union{Nothing, OdinInitializerRegisterEvidence}}(nothing),
         sql_sources=Dict{String, SQLSourceEvidence}(),
         hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}(),
         sqlite_validation=Ref(empty_sqlite_validation()),

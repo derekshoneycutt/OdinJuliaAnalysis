@@ -216,6 +216,34 @@ end
         report, OdinJuliaAnalysis.RULE_REGISTRY)
 end
 
+@testset "reviewed initializer policies" begin
+    policy = ReviewedInitializerPolicy(
+        "fixture-point", "src/model", "Point", Report,
+        "Compact point construction is reviewed at the declaration.")
+    valid = ReportSettings(
+        :auto, 50, 50; reviewed_initializer_types=[policy])
+    @test OdinJuliaAnalysis.validate_report_settings(
+        valid, OdinJuliaAnalysis.RULE_REGISTRY) === nothing
+    duplicate = ReportSettings(
+        :auto, 50, 50; reviewed_initializer_types=[policy, policy])
+    @test_throws ArgumentError OdinJuliaAnalysis.validate_report_settings(
+        duplicate, OdinJuliaAnalysis.RULE_REGISTRY)
+
+    invalid = [
+        ReviewedInitializerPolicy("id", "/src/model", "Point", Report, "reason"),
+        ReviewedInitializerPolicy("id", "src/../model", "Point", Report, "reason"),
+        ReviewedInitializerPolicy("id", "src/model", "", Report, "reason"),
+        ReviewedInitializerPolicy("id", "src/model", "Point", Fail, "reason"),
+        ReviewedInitializerPolicy("id", "src/model", "Point", Ignore, ""),
+    ]
+    for policy in invalid
+        settings = ReportSettings(
+            :auto, 50, 50; reviewed_initializer_types=[policy])
+        @test_throws ArgumentError OdinJuliaAnalysis.validate_report_settings(
+            settings, OdinJuliaAnalysis.RULE_REGISTRY)
+    end
+end
+
 @testset "settings validation" begin
     configuration = OdinJuliaAnalysis.load_settings()
     @test Set(keys(configuration.rules)) == Set(keys(OdinJuliaAnalysis.RULE_REGISTRY))
@@ -363,6 +391,14 @@ end
         "analysis-test-syntax-arena",
         "analysis-test-separator-arena",
         "analysis-arena-backing",
+        "initializer-register-arena",
+        "initializer-register-reserve",
+        "initializer-register-tables",
+        "initializer-register-file-growth",
+        "initializer-register-import-growth",
+        "initializer-register-chunk-storage",
+        "initializer-register-chunk-growth",
+        "initializer-register-procedure-growth",
         "analysis-symbol-inventory-growth",
         "analysis-abi-type-growth",
         "analysis-interop-type-storage",

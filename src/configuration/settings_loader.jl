@@ -824,6 +824,33 @@ function validate_report_settings(settings::ReportSettings, rule_registry=RULE_R
         throw(ArgumentError("report limit cannot be negative"))
     validate_reviewed_diagnostic_policies(
         settings.reviewed_diagnostics, rule_registry)
+    validate_reviewed_initializer_policies(
+        settings.reviewed_initializer_types)
+end
+
+"""Validate canonical exact type selectors for positional struct initializers."""
+function validate_reviewed_initializer_policies(policies)
+    ids = Set{String}()
+    selectors = Set{Tuple{String, String}}()
+    for policy in policies
+        isempty(strip(policy.id)) && throw(ArgumentError(
+            "reviewed initializer policy ID cannot be empty"))
+        policy.id in ids && throw(ArgumentError(
+            "duplicate reviewed initializer policy ID: $(policy.id)"))
+        validate_reviewed_policy_path(policy.package, "initializer")
+        isempty(strip(policy.declaration)) && throw(ArgumentError(
+            "reviewed initializer policy $(policy.id) requires a declaration"))
+        policy.response in (Report, Ignore) || throw(ArgumentError(
+            "reviewed initializer policy $(policy.id) must use Report or Ignore"))
+        isempty(strip(policy.reason)) && throw(ArgumentError(
+            "reviewed initializer policy $(policy.id) requires a reason"))
+        selector = (policy.package, policy.declaration)
+        selector in selectors && throw(ArgumentError(
+            "duplicate reviewed initializer selector: " *
+                "$(policy.package)::$(policy.declaration)"))
+        push!(ids, policy.id)
+        push!(selectors, selector)
+    end
 end
 
 """Validate reviewed-diagnostic selectors, bounds, and unique IDs."""
@@ -865,6 +892,39 @@ function configured_diagnostic(settings::EffectiveSettings, diagnostic::Diagnost
     rule.enabled || return nothing
     response = staging_response(settings.report, diagnostic.path, rule.response)
     return diagnostic_with_response(diagnostic, response)
+end
+
+"""Apply an exact reviewed response to one confirmed initializer type."""
+function configured_initializer_diagnostic(
+    settings::EffectiveSettings,
+    diagnostic::Diagnostic)
+    configured = configured_diagnostic(settings, diagnostic)
+    configured === nothing && return nothing
+    for policy in settings.report.reviewed_initializer_types
+        if diagnostic.allocation_target == policy.package &&
+           diagnostic.subject == policy.declaration
+            reviewed = diagnostic_with_response(diagnostic, policy.response)
+            return Diagnostic(
+                reviewed.rule_id,
+                reviewed.response,
+                reviewed.path,
+                reviewed.line,
+                reviewed.column,
+                reviewed.message,
+                reviewed.measured,
+                reviewed.allowed,
+                reviewed.source,
+                reviewed.subject,
+                reviewed.operation,
+                reviewed.allocator_source,
+                reviewed.certainty,
+                reviewed.procedure,
+                reviewed.allocation_target,
+                policy.id,
+                policy.reason)
+        end
+    end
+    return configured
 end
 
 """Copy a diagnostic while replacing only its response."""

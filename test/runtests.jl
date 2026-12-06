@@ -131,6 +131,41 @@ function with_rules(
         configuration.odin_spacing)
 end
 
+"""Return effective settings with exact initializer type reviews."""
+function with_initializer_policies(configuration, policies)
+    report = ReportSettings(
+        configuration.report.color,
+        configuration.report.warning_limit,
+        configuration.report.report_limit;
+        staging_maximum_response=configuration.report.staging_maximum_response,
+        reviewed_diagnostics=configuration.report.reviewed_diagnostics,
+        reviewed_initializer_types=policies)
+    return OdinJuliaAnalysis.EffectiveSettings(
+        configuration.profile,
+        configuration.failure_threshold,
+        configuration.thresholds,
+        configuration.enforcement_excludes,
+        configuration.rules,
+        configuration.naming,
+        configuration.jet,
+        configuration.odin_build,
+        configuration.return_tuples,
+        configuration.parameter_counts,
+        configuration.function_metrics,
+        configuration.architecture,
+        configuration.allocations,
+        report,
+        configuration.extensions,
+        configuration.rule_registry,
+        configuration.extension_rule_owners,
+        configuration.duplicate_code,
+        configuration.resource_lifetime,
+        configuration.security,
+        configuration.coverage,
+        configuration.documentation,
+        configuration.odin_spacing)
+end
+
 """Return effective settings with replacement documentation templates."""
 function with_documentation(configuration, documentation)
     return OdinJuliaAnalysis.EffectiveSettings(

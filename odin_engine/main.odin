@@ -10,7 +10,7 @@ import "core:odin/tokenizer"
 import "core:os"
 import "core:strings"
 
-SCHEMA_VERSION :: "3.16.0"
+SCHEMA_VERSION :: "3.17.0"
 ENGINE_VERSION :: "0.23.0"
 CLOSING_PAREN_MESSAGE :: "Closing `)` must share the final argument or parameter line."
 
@@ -161,6 +161,7 @@ Engine_Response :: struct {
     schema_version: string,
     engine_version: string,
     files: []File_Summary,
+    initializer_register: Initializer_Register_Evidence,
 }
 
 Parenthesis_Frame :: struct {
@@ -2227,8 +2228,23 @@ check_closing_parentheses :: proc(
     }
 }
 
+// Walk a successfully parsed file and count its declared structs.
+analyze_parsed_file :: proc(
+    file: ^ast.File, summary: ^File_Summary, allocator: runtime.Allocator,
+    register: ^Initializer_Register) {
+    positional_index := index_positional_file(file, register, allocator)
+    check_allocations(file, summary, allocator, &positional_index)
+    for symbol in summary.symbols {
+        if symbol.is_struct {
+            summary.struct_count += 1
+        }
+    }
+}
+
 // Parse and analyze one Odin source file.
-analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary {
+analyze_file :: proc(
+    path: string, allocator: runtime.Allocator,
+    register: ^Initializer_Register = nil) -> File_Summary {
     summary: File_Summary = {
         path = path,
         findings = make([dynamic]Finding, 0, allocator),
@@ -2257,15 +2273,54 @@ analyze_file :: proc(path: string, allocator: runtime.Allocator) -> File_Summary
     summary.syntax_errors = file.syntax_error_count
     summary.syntax_warnings = file.syntax_warning_count
     if summary.parsed && summary.syntax_errors == 0 {
-        positional_index := index_positional_file(file)
-        check_allocations(file, &summary, allocator, &positional_index)
-        for symbol in summary.symbols {
-            if symbol.is_struct {
-                summary.struct_count += 1
-            }
-        }
+        analyze_parsed_file(file, &summary, allocator, register)
     }
     return summary
+}
+
+// Build the run-owned declaration register before emitting any response.
+prepare_initializer_register :: proc(
+    register: ^Initializer_Register, files: []string,
+    scratch: ^vmem.Arena, allocator: runtime.Allocator) {
+    for path in files {
+        if !initializer_register_prepass_file(register, path, allocator) {
+            if register.exhausted {
+                fmt.eprintf(
+                    "Odin initializer declaration register exhausted its %d-byte limit while processing %s.\n",
+                    register.limit, path)
+            } else {
+                fmt.eprintf(
+                    "Odin initializer declaration prepass failed for %s.\n", path)
+            }
+            os.exit(2)
+        }
+        vmem.arena_free_all(scratch)
+    }
+    initializer_register_link_imports(register)
+}
+
+// Emit summaries before resetting their file-lifetime storage.
+emit_analysis_files :: proc(
+    files: []string, scratch: ^vmem.Arena, allocator: runtime.Allocator,
+    register: ^Initializer_Register) {
+    write_analysis_json(
+        "{\"schema_version\":\"" + SCHEMA_VERSION +
+        "\",\"engine_version\":\"" + ENGINE_VERSION + "\",\"files\":[")
+    for path, index in files {
+        if index > 0 {
+            write_analysis_json(",")
+        }
+        emit_file_summary(path, allocator, register)
+        vmem.arena_free_all(scratch)
+    }
+    write_analysis_json("],\"initializer_register\":")
+    evidence, marshal_error := json.marshal(initializer_register_evidence(register))
+    if marshal_error != nil {
+        fmt.eprintln("Odin analysis engine could not serialize register evidence.")
+        os.exit(2)
+    }
+    write_analysis_json(string(evidence))
+    write_analysis_json("}\n")
 }
 
 // Analyze command-line paths and emit the schema-versioned JSON response.
@@ -2283,23 +2338,30 @@ main :: proc() {
     defer vmem.arena_destroy(&analysis_arena)
     analysis_allocator := vmem.arena_allocator(&analysis_arena)
     context.allocator = analysis_allocator
-
-    write_analysis_json(
-        "{\"schema_version\":\"" + SCHEMA_VERSION +
-        "\",\"engine_version\":\"" + ENGINE_VERSION + "\",\"files\":[")
-    for path, index in os.args[1:] {
-        if index > 0 {
-            write_analysis_json(",")
-        }
-        emit_file_summary(path, analysis_allocator)
-        vmem.arena_free_all(&analysis_arena)
+    register_arena: vmem.Arena
+    register_limit := uint(INITIALIZER_REGISTER_LIMIT)
+    if arena_error := vmem.arena_init_static(
+        &register_arena, register_limit,
+        min(register_limit, vmem.DEFAULT_ARENA_STATIC_COMMIT_SIZE));
+        arena_error != nil {
+        fmt.eprintln("Odin initializer declaration register could not initialize.")
+        os.exit(2)
     }
-    write_analysis_json("]}\n")
+    defer vmem.arena_destroy(&register_arena)
+    register_allocator := vmem.arena_allocator(&register_arena)
+    register: Initializer_Register
+    initializer_register_init(
+        &register, &register_arena, register_allocator, register_limit)
+    prepare_initializer_register(
+        &register, os.args[1:], &analysis_arena, analysis_allocator)
+    emit_analysis_files(os.args[1:], &analysis_arena, analysis_allocator, &register)
 }
 
 // Serialize every source-backed string before releasing the file's arena.
-emit_file_summary :: proc(path: string, allocator: runtime.Allocator) {
-    summary := analyze_file(path, allocator)
+emit_file_summary :: proc(
+    path: string, allocator: runtime.Allocator,
+    register: ^Initializer_Register) {
+    summary := analyze_file(path, allocator, register)
     encoded, marshal_error := json.marshal(summary)
     if marshal_error != nil {
         fmt.eprintln("Odin analysis engine could not serialize its response.")

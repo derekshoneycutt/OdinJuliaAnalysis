@@ -68,10 +68,10 @@ Naming policy is checked separately from this classification.
 | --- | --- |
 | Package | `OdinJuliaAnalysis` |
 | Package version | `0.1.0` |
-| Analysis schema | `4.8.0` |
+| Analysis schema | `4.9.0` |
 | Source statistics schema | `2.0.0` |
 | Extension API | `2.0.0` |
-| Native Odin schema | `3.16.0` |
+| Native Odin schema | `3.17.0` |
 | Native Odin engine | `0.22.0` |
 | Julia compatibility | `1.12` |
 | Built-in rules | 88 |
@@ -220,7 +220,7 @@ flowchart LR
 
     Model --> Policy[Response remapping and reviewed policies]
     Policy --> Statistics[Repository statistics]
-    Statistics --> Report[AnalysisReport schema 4.8.0]
+    Statistics --> Report[AnalysisReport schema 4.9.0]
     LocalStats --> StatsReport[SourceStatisticsReport schema 1.0.0]
     Report --> Text[Text report]
     Report --> JSON[JSON report]
@@ -537,23 +537,34 @@ layout admission or physical/aggregate function-line metrics.
 ### Named Initializer Layout and Function Length
 
 `ODIN-STRUCT-INITIALIZER-NAMED-FIELDS` reports nonempty positional struct literals
-only when the same file proves their type. It defaults to `Report`. Explicit
-struct types, unambiguous same-file names and simple aliases (including `distinct`),
-direct typed bindings, and nested array/slice element types are supported.
+only when their type is proven. It defaults to `Report`. Explicit and declared
+types, simple aliases (including `distinct`), nested array/slice elements, and
+arguments to unambiguous direct procedures can use declarations from supplied files.
 Empty and fully named literals are excluded from this check. Arrays, slices, and
 matrix rows are not struct violations.
 
-Imported or cross-file types, shadowed names, conditional declarations, alias
-cycles, polymorphic type applications, and inferred call arguments are unresolved,
-not diagnostics. No dependency crawling or compiler type checking is performed.
+Unknown imports, shadowed names, conditional declarations, alias cycles, and
+indirect, overloaded, or polymorphic calls remain unresolved, not diagnostics.
+No dependency crawling or compiler type checking is performed.
 The JSON file evidence and the positional coverage section report three counts:
 confirmed structs, confirmed non-structs, and unresolved positional candidates.
 These are candidate counts, not a promise of complete struct coverage.
 Unresolved candidates never affect exit status.
+Confirmed structs are also split by proof path: explicit type, declared type,
+direct-call parameter, or nested array/slice element.
+
+Reviewed type responses use `ReviewedInitializerPolicy` with a repository-relative
+package directory and exact declaration name. Policies may only select `Report` or
+`Ignore` and require a reason. They match the resolved declaring struct after
+ordinary alias traversal, so a caller's import alias or same-named struct in
+another package does not match. A disabled rule remains disabled. The report
+retains confirmation coverage and publishes applied `Report` and `Ignore` counts.
 
 The native engine serializes one file summary before releasing that file's arena.
 Its source, tokens, AST, and local index do not accumulate across files; the Julia
-adapter still retains the decoded report evidence. This rule does not change
+adapter still retains the decoded report evidence. The response also discloses
+the run-owned declaration register limit, high-water bytes, declaration count,
+and fixed parameter count. This rule does not change
 named-literal layout admission or physical/aggregate function-line metrics.
 
 `ODIN-NAMED-INITIALIZER-LAYOUT` checks nonempty Odin named-field compound literals,
@@ -1144,13 +1155,15 @@ The existing byte coordinate convention and procedural metric scope are unchange
 Schema `4.6.0` adds shared source totals, capability-aware SQL statistics and explicit
 procedural coverage. SQL file struct counts and inapplicable aggregate metrics and
 estimates are nullable. Existing Odin/Julia estimate inputs and formulas are unchanged.
-Schema `4.8.0` adds nullable per-file `positional_initializers` counts for the
-confirmed-only Odin rule. Native schema `3.16.0` includes these counts and retains
-the same response envelope while serializing files before releasing their arenas.
-
 Schema `4.7.0` adds `sqlite_validation`: reconciled case/provider/step evidence and
 dedicated-source declared, attempted, prepared, executed and validated coverage.
 Structural capabilities and runtime validation remain independent.
+Schema `4.8.0` adds nullable per-file `positional_initializers` counts for the
+confirmed-only Odin rule. Native schema `3.16.0` includes these counts and retains
+the same response envelope while serializing files before releasing their arenas.
+Schema `4.9.0` adds positional initializer proof-path counts, run-level register
+evidence, and exact reviewed type-response application counts. Native schema
+`3.17.0` carries this evidence alongside the retained per-file stream.
 
 | Generated path | Owner | Contents |
 | --- | --- | --- |

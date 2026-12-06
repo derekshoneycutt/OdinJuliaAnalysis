@@ -171,6 +171,13 @@ function write_report_header(io, report, use_color)
     counts === nothing || println(io, "Odin positional literals: ",
         counts.structs, " confirmed structs, ", counts.non_structs,
         " confirmed non-structs, ", counts.unresolved, " unresolved (not findings)")
+    evidence = report.initializer_register
+    if evidence !== nothing
+        println(io, "Odin initializer register: ",
+            evidence.high_water, "/", evidence.limit, " bytes, ",
+            evidence.declaration_count, " declarations, ",
+            evidence.parameter_count, " parameters")
+    end
 end
 
 """Sum per-file classification counts without counting diagnostics or named literals."""
@@ -181,7 +188,11 @@ function positional_initializer_totals(files)
     return OdinPositionalCounts(
         sum(item.structs for item in counts),
         sum(item.non_structs for item in counts),
-        sum(item.unresolved for item in counts))
+        sum(item.unresolved for item in counts),
+        sum(item.explicit_type for item in counts),
+        sum(item.declared_type for item in counts),
+        sum(item.direct_call for item in counts),
+        sum(item.nested_element for item in counts))
 end
 
 """Disclose HLSL source sizes without implying compiler or structural validation."""

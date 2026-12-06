@@ -270,10 +270,94 @@ AnalysisSettings(
                 "odin_engine/main.odin",
                 "main",
                 :arena,
-                "One static virtual arena backs all analyzer allocations.";
+                "The per-file arena owns parser and summary allocations.";
                 operation="arena_init_static",
                 target="analysis_arena",
                 certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-arena",
+                "odin_engine/main.odin",
+                "main",
+                :arena,
+                "The capped run-lifetime arena owns the initializer register.";
+                operation="arena_init_static",
+                target="register_arena",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-reserve",
+                "odin_engine/positional_initializers.odin",
+                "initializer_register_reserve",
+                :dynamic_growth,
+                "Growth is checked against the register arena's hard limit.";
+                operation="reserve",
+                target="values",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-tables",
+                "odin_engine/positional_initializers.odin",
+                "initializer_register_init",
+                :custom,
+                "Register tables use the bounded run-owned allocator.";
+                operation="make",
+                allocator_source="allocator",
+                certainty=:definite,
+                response=Ignore,
+                minimum_matches=6,
+                maximum_matches=6),
+            ReviewedAllocationPolicy(
+                "initializer-register-file-growth",
+                "odin_engine/positional_initializers.odin",
+                "initializer_register_file",
+                :dynamic_growth,
+                "Package and file records grow only after bounded reservation.";
+                operation="append",
+                certainty=:potential,
+                response=Ignore,
+                minimum_matches=2,
+                maximum_matches=2),
+            ReviewedAllocationPolicy(
+                "initializer-register-import-growth",
+                "odin_engine/positional_initializers.odin",
+                "initializer_register_import",
+                :dynamic_growth,
+                "Import records grow only after bounded reservation.";
+                operation="append",
+                target="register.imports",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-chunk-storage",
+                "odin_engine/positional_initializers.odin",
+                "initializer_append_chunked",
+                :unknown,
+                "Record chunks use the capped run-owned register allocator.";
+                operation="make",
+                target="[]T",
+                allocator_source="register.allocator",
+                certainty=:definite,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-chunk-growth",
+                "odin_engine/positional_initializers.odin",
+                "initializer_append_chunked",
+                :dynamic_growth,
+                "Chunk tables grow only after bounded reservation.";
+                operation="append",
+                target="chunks",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-register-procedure-growth",
+                "odin_engine/positional_initializers.odin",
+                "initializer_register_procedure",
+                :dynamic_growth,
+                "Procedure records grow only after bounded reservation.";
+                operation="append",
+                target="register.procedures",
+                certainty=:potential,
                 response=Ignore),
             ReviewedAllocationPolicy(
                 "analysis-symbol-inventory-growth",

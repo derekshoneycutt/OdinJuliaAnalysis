@@ -48,7 +48,28 @@ function write_markdown_positional_initializers(io, report)
     println(io, "| Confirmed struct | $(counts.structs) |")
     println(io, "| Confirmed non-struct | $(counts.non_structs) |")
     println(io, "| Unresolved (not findings) | $(counts.unresolved) |")
-    println(io, "\nSame-file, confirmed-only classification.")
+    println(io, "\n| Confirmed struct proof path | Candidates |")
+    println(io, "| --- | ---: |")
+    println(io, "| Explicit type | $(counts.explicit_type) |")
+    println(io, "| Declared type | $(counts.declared_type) |")
+    println(io, "| Direct-call parameter | $(counts.direct_call) |")
+    println(io, "| Nested element | $(counts.nested_element) |")
+    evidence = report.initializer_register
+    if evidence !== nothing
+        println(io, "\n| Initializer register measure | Value |")
+        println(io, "| --- | ---: |")
+        println(io, "| High-water bytes | $(evidence.high_water) |")
+        println(io, "| Hard limit bytes | $(evidence.limit) |")
+        println(io, "| Declarations | $(evidence.declaration_count) |")
+        println(io, "| Parameters | $(evidence.parameter_count) |")
+    end
+    override_reports = report.initializer_override_counts["Report"]
+    override_ignores = report.initializer_override_counts["Ignore"]
+    println(io, "\n| Reviewed initializer response | Applications |")
+    println(io, "| --- | ---: |")
+    println(io, "| Report | $override_reports |")
+    println(io, "| Ignore | $override_ignores |")
+    println(io, "\nCross-file, confirmed-only classification.")
     println(io, "Empty and fully named literals are excluded.")
     println(io, "Unresolved candidates never affect exit status.")
 end

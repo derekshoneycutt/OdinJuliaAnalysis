@@ -72,12 +72,21 @@ function ReviewedDiagnosticPolicy(
         minimum_matches, maximum_matches, reason)
 end
 
+struct ReviewedInitializerPolicy
+    id::String
+    package::String
+    declaration::String
+    response::FindingResponse
+    reason::String
+end
+
 struct ReportSettings
     color::Symbol
     warning_limit::Int
     report_limit::Int
     staging_maximum_response::FindingResponse
     reviewed_diagnostics::Vector{ReviewedDiagnosticPolicy}
+    reviewed_initializer_types::Vector{ReviewedInitializerPolicy}
 end
 
 """Construct report settings with normal enforcement for staging paths."""
@@ -87,10 +96,12 @@ function ReportSettings(
     report_limit::Int;
     staging_maximum_response::FindingResponse=Fail,
     reviewed_diagnostics::Vector{ReviewedDiagnosticPolicy}=
-        ReviewedDiagnosticPolicy[])
+        ReviewedDiagnosticPolicy[],
+    reviewed_initializer_types::Vector{ReviewedInitializerPolicy}=
+        ReviewedInitializerPolicy[])
     return ReportSettings(
         color, warning_limit, report_limit, staging_maximum_response,
-        reviewed_diagnostics)
+        reviewed_diagnostics, reviewed_initializer_types)
 end
 
 struct NamingConvention

@@ -348,6 +348,21 @@ struct OdinPositionalCounts
     structs::Int
     non_structs::Int
     unresolved::Int
+    explicit_type::Int
+    declared_type::Int
+    direct_call::Int
+    nested_element::Int
+end
+
+"""Preserve aggregate evidence from analyzers predating proof-path counts."""
+OdinPositionalCounts(structs, non_structs, unresolved) =
+    OdinPositionalCounts(structs, non_structs, unresolved, 0, 0, 0, 0)
+
+struct OdinInitializerRegisterEvidence
+    limit::Int
+    high_water::Int
+    declaration_count::Int
+    parameter_count::Int
 end
 
 struct FileAnalysis
@@ -619,14 +634,18 @@ struct AnalysisReport
     extensions::Vector{ExtensionResult}
     rules::Vector{RuleRunSummary}
     exit_code::Int
+    initializer_register::Union{Nothing, OdinInitializerRegisterEvidence}
+    initializer_override_counts::Dict{String, Int}
     sqlite_validation::SQLiteValidationEvidence
 end
 
 """Retain historical report construction with runtime validation explicitly not applicable."""
 function AnalysisReport(arguments...)
-    length(arguments) == fieldcount(AnalysisReport) - 1 ||
+    length(arguments) == fieldcount(AnalysisReport) - 3 ||
         throw(MethodError(AnalysisReport, arguments))
-    return AnalysisReport(arguments..., empty_sqlite_validation())
+    return AnalysisReport(
+        arguments..., nothing, Dict{String, Int}("Report" => 0, "Ignore" => 0),
+        empty_sqlite_validation())
 end
 
 """Expose active structural exemptions alongside policy-neutral function evidence."""
