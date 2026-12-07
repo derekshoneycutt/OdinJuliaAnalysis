@@ -701,6 +701,115 @@ end
     end
 end
 
+@testset "Typed procedure field call arguments" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        api = joinpath(root, "api")
+        service = joinpath(root, "service")
+        caller = joinpath(root, "caller")
+        foreach(mkpath, (model, api, service, caller))
+        model_source = joinpath(model, "types.odin")
+        api_source = joinpath(api, "handlers.odin")
+        service_source = joinpath(service, "service.odin")
+        caller_source = joinpath(caller, "main.odin")
+        shadow_source = joinpath(caller, "shadow.odin")
+        write(model_source, """
+        package model
+        Point :: struct {x, y: int}
+        """)
+        write(api_source, """
+        package api
+        import geometry "../model"
+        Handler :: #type proc(user_data: rawptr, request: geometry.Point)
+        Coordinate_Handler :: #type proc(user_data: rawptr, request: [2]int)
+        Handler_Alias :: Handler
+        """)
+        write(service_source, """
+        package service
+        import request_model "../model"
+        import handlers "../api"
+        Nested :: struct {
+            callback: handlers.Handler_Alias,
+        }
+        Service :: struct {
+            named: handlers.Handler,
+            inline: proc(user_data: rawptr, request: request_model.Point),
+            coordinates: handlers.Coordinate_Handler,
+            nested: Nested,
+        }
+        direct :: proc(request: request_model.Point) {}
+        """)
+        write(caller_source, """
+        package caller
+        import model "../model"
+        import facade "../service"
+        Local_Handler :: #type proc(request: model.Point)
+        Local_Service :: struct {
+            named: Local_Handler,
+            inline: proc(request: model.Point),
+        }
+        example :: proc(service: facade.Service, pointer: ^facade.Service) {
+            service.named(nil, {1, 2})
+            service.inline(request = {3, 4}, user_data = nil)
+            service.nested.callback(nil, {5, 6})
+            pointer.named(nil, {7, 8})
+            service.coordinates(nil, {9, 10})
+        }
+        local :: proc(service: Local_Service) {
+            service.named({11, 12})
+            service.inline({13, 14})
+        }
+        direct :: proc() {
+            facade.direct({15, 16})
+        }
+        """)
+        write(shadow_source, """
+        package caller
+        import facade "../service"
+        Service_Alias :: facade.Service
+        shadow :: proc(service: Service_Alias) {
+            facade := service
+            facade.named(nil, {17, 18})
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [
+                caller_source, shadow_source, service_source, api_source,
+                model_source,
+            ])
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+            endswith(item.path, "main.odin"), result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [10, 11, 12, 13, 17, 18, 21]
+        @test all(item -> item.subject == "Point" &&
+            item.allocation_target == "model", findings)
+        counts = result.positional_initializers["caller/main.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (7, 1, 0)
+        @test counts.direct_call == 7
+        shadow_findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+            endswith(item.path, "shadow.odin"), result.diagnostics)
+        @test [item.line for item in shadow_findings] == [6]
+        base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "callback-model-point", "model", "Point", Ignore,
+            "The callback fixture reviews the declared request model.")
+        reviewed = with_initializer_policies(base, [policy])
+        reviewed_result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [
+                caller_source, shadow_source, service_source, api_source,
+                model_source,
+            ], reviewed)
+        reviewed_findings = filter(item ->
+            item.rule_id == POSITIONAL_STRUCT_RULE, reviewed_result.diagnostics)
+        @test length(reviewed_findings) == 8
+        @test all(item -> item.response == Ignore &&
+            item.reviewed_policy_id == policy.id, reviewed_findings)
+    end
+end
+
 @testset "Cross-file positional type proofs" begin
     mktempdir() do root
         caller = joinpath(root, "caller")

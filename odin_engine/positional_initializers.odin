@@ -74,6 +74,7 @@ Registered_Field :: struct {
     name: string,
     reference: Registered_Type_Reference,
     array_id: int,
+    procedure_id: int,
 }
 
 Registered_Field_Range :: struct {
@@ -97,6 +98,8 @@ Initializer_Register_Evidence :: struct {
 }
 
 Registered_Procedure :: struct {
+    package_id: int,
+    file_id: int,
     first_parameter: int,
     parameter_count: int,
 }
@@ -126,12 +129,14 @@ Positional_Type_Kind :: enum {
     Non_Struct,
     Array,
     Pointer,
+    Procedure,
 }
 
 Positional_Type :: struct {
     kind: Positional_Type_Kind,
     expression: ^ast.Expr,
     registered_id: int,
+    procedure_id: int,
     requester_package_id: int,
     proof: Positional_Proof,
     package_directory: string,
@@ -140,7 +145,7 @@ Positional_Type :: struct {
 
 Initializer_Call_Signature :: struct {
     local_type: ^ast.Proc_Type,
-    declaration_id: int,
+    procedure_id: int,
     first_parameter: int,
     parameter_count: int,
 }
@@ -526,6 +531,8 @@ initializer_type_reference :: proc(
         }
     case ^ast.Distinct_Type:
         return initializer_type_reference(item.type, depth-1)
+    case ^ast.Helper_Type:
+        return initializer_type_reference(item.type, depth-1)
     case ^ast.Ident:
         return initializer_identifier_reference(item)
     case ^ast.Selector_Expr:
@@ -722,6 +729,8 @@ initializer_register_field :: proc(
         array_id = initializer_register_element(
             register, data.package_id, data.file_id, field.type, 32)
     }
+    procedure_id := initializer_register_procedure(
+        data, initializer_proc_type(field.type, 32))
     if !type_ok || !binding_ok || !name_ok || register.exhausted {
         return false
     }
@@ -733,6 +742,7 @@ initializer_register_field :: proc(
             binding = binding,
         },
         array_id = array_id,
+        procedure_id = procedure_id,
     }
     return initializer_append_chunked(
         Registered_Field, register, &register.fields,
@@ -832,14 +842,14 @@ initializer_register_parameters :: proc(
 
 // Register a non-polymorphic procedure's ordered parameter slots.
 initializer_register_procedure :: proc(
-    data: ^Initializer_Prepass_Data, literal: ^ast.Proc_Lit) -> int {
-    if literal.type == nil || literal.type.generic || len(literal.where_clauses) > 0 ||
-        !initializer_signature_relevant(literal.type) {
+    data: ^Initializer_Prepass_Data, procedure: ^ast.Proc_Type) -> int {
+    if procedure == nil || procedure.generic ||
+        !initializer_signature_relevant(procedure) {
         return 0
     }
     register := data.register
     first := register.parameter_count
-    if !initializer_register_parameters(data, literal.type) {
+    if !initializer_register_parameters(data, procedure) {
         return 0
     }
     if !initializer_register_reserve(
@@ -848,10 +858,46 @@ initializer_register_procedure :: proc(
         return 0
     }
     append(&register.procedures, {
+        package_id = data.package_id,
+        file_id = data.file_id,
         first_parameter = first,
         parameter_count = register.parameter_count - first,
     })
     return len(register.procedures)
+}
+
+// Register a direct procedure literal after checking its where clauses.
+initializer_register_literal_procedure :: proc(
+    data: ^Initializer_Prepass_Data, literal: ^ast.Proc_Lit) -> int {
+    if literal.type == nil || len(literal.where_clauses) > 0 {
+        return 0
+    }
+    return initializer_register_procedure(data, literal.type)
+}
+
+// Locate a procedure type beneath transparent helper and distinct wrappers.
+initializer_proc_type :: proc(expression: ^ast.Expr, depth: int) -> ^ast.Proc_Type {
+    if expression == nil || depth <= 0 {
+        return nil
+    }
+    #partial switch item in ast.unparen_expr(expression).derived {
+    case ^ast.Helper_Type:
+        return initializer_proc_type(item.type, depth-1)
+    case ^ast.Distinct_Type:
+        return initializer_proc_type(item.type, depth-1)
+    case ^ast.Proc_Type:
+        return item
+    }
+    return nil
+}
+
+// Register the fixed procedure signature represented by one declaration value.
+initializer_prepass_procedure :: proc(
+    data: ^Initializer_Prepass_Data, value: ^ast.Expr) -> int {
+    if literal, ok := value.derived.(^ast.Proc_Lit); ok {
+        return initializer_register_literal_procedure(data, literal)
+    }
+    return initializer_register_procedure(data, initializer_proc_type(value, 32))
 }
 
 // Register direct field facts for eligible package struct declarations.
@@ -892,12 +938,10 @@ initializer_prepass_facts :: proc(
         facts.element_id = initializer_register_element(
             data.register, data.package_id, data.file_id, element, 32)
     }
-    if procedure, is_procedure := declaration.values[0].derived.(^ast.Proc_Lit);
-       is_procedure {
-        facts.element_id = initializer_register_procedure(data, procedure)
-        if facts.element_id > 0 {
-            facts.reference.kind = .Procedure
-        }
+    procedure_id := initializer_prepass_procedure(data, declaration.values[0])
+    if procedure_id > 0 {
+        facts.element_id = procedure_id
+        facts.reference.kind = .Procedure
     }
     if facts.reference.kind == .Struct {
         facts.fields = initializer_declaration_fields(
@@ -1328,6 +1372,16 @@ initializer_registered_struct :: proc(
     }
 }
 
+// Preserve one registered procedure signature for typed-field call lookup.
+initializer_registered_procedure :: proc(
+    declaration: Registered_Type, node_id: int) -> Positional_Type {
+    return {
+        kind = .Procedure,
+        registered_id = node_id,
+        procedure_id = declaration.element_id,
+    }
+}
+
 // Follow copied array and alias nodes using their declaration-site imports.
 initializer_registered_node :: proc(
     register: ^Initializer_Register,
@@ -1359,6 +1413,8 @@ initializer_registered_node :: proc(
     case .Imported_Alias:
         return initializer_registered_import_alias(
             register, declaration, requester_package_id, depth)
+    case .Procedure:
+        return initializer_registered_procedure(declaration, node_id)
     }
     return {}
 }
@@ -1468,8 +1524,13 @@ positional_type :: proc(
     case ^ast.Struct_Type, ^ast.Array_Type, ^ast.Dynamic_Array_Type,
          ^ast.Fixed_Capacity_Dynamic_Array_Type, ^ast.Pointer_Type:
         return positional_aggregate_type(expression)
+    case ^ast.Proc_Type:
+        return {
+            kind = .Procedure,
+            expression = expression,
+        }
     case ^ast.Map_Type, ^ast.Matrix_Type, ^ast.Bit_Set_Type,
-         ^ast.Enum_Type, ^ast.Union_Type, ^ast.Proc_Type,
+         ^ast.Enum_Type, ^ast.Union_Type,
          ^ast.Multi_Pointer_Type, ^ast.Typeid_Type:
         return {
             kind = .Non_Struct,
@@ -1509,7 +1570,7 @@ initializer_registered_signature :: proc(
     declaration := initializer_type_at(index.register, id)
     procedure := index.register.procedures[declaration.element_id-1]
     return {
-        declaration_id = id+1,
+        procedure_id = declaration.element_id,
         first_parameter = procedure.first_parameter,
         parameter_count = procedure.parameter_count,
     }
@@ -1568,6 +1629,35 @@ initializer_selector_signature :: proc(
     return initializer_registered_signature(index, package_id, callee.field.name)
 }
 
+// Resolve a selector call through an exact direct procedure field.
+initializer_field_signature :: proc(
+    index: ^Positional_Index,
+    callee: ^ast.Selector_Expr) -> Initializer_Call_Signature {
+    field_type := positional_assignment_target_type(index, callee, 32)
+    if field_type.kind != .Procedure {
+        return {}
+    }
+    if field_type.expression != nil {
+        procedure := initializer_proc_type(field_type.expression, 32)
+        if procedure == nil || procedure.generic {
+            return {}
+        }
+        return {
+            local_type = procedure,
+        }
+    }
+    if field_type.procedure_id <= 0 ||
+       field_type.procedure_id > len(index.register.procedures) {
+        return {}
+    }
+    procedure := index.register.procedures[field_type.procedure_id-1]
+    return {
+        procedure_id = field_type.procedure_id,
+        first_parameter = procedure.first_parameter,
+        parameter_count = procedure.parameter_count,
+    }
+}
+
 // Resolve a simple direct callee without following values or procedure groups.
 initializer_call_signature :: proc(
     index: ^Positional_Index, call: ^ast.Call_Expr) -> Initializer_Call_Signature {
@@ -1578,6 +1668,10 @@ initializer_call_signature :: proc(
     case ^ast.Ident:
         return initializer_identifier_signature(index, callee)
     case ^ast.Selector_Expr:
+        field_signature := initializer_field_signature(index, callee)
+        if field_signature.local_type != nil || field_signature.procedure_id > 0 {
+            return field_signature
+        }
         return initializer_selector_signature(index, callee)
     }
     return {}
@@ -1708,7 +1802,11 @@ initializer_reference_type :: proc(
 initializer_parameter_type :: proc(
     index: ^Positional_Index, signature: Initializer_Call_Signature,
     slot, depth: int) -> Positional_Type {
-    declaration := initializer_type_at(index.register, signature.declaration_id-1)^
+    procedure := index.register.procedures[signature.procedure_id-1]
+    declaration: Registered_Type = {
+        package_id = procedure.package_id,
+        file_id = procedure.file_id,
+    }
     parameter := initializer_parameter_at(index.register, signature.first_parameter+slot)
     return initializer_reference_type(
         index.register, &declaration,
@@ -1722,6 +1820,7 @@ positional_with_proof :: proc(
         kind = resolved.kind,
         expression = resolved.expression,
         registered_id = resolved.registered_id,
+        procedure_id = resolved.procedure_id,
         requester_package_id = resolved.requester_package_id,
         proof = proof,
         package_directory = resolved.package_directory,
@@ -1734,7 +1833,7 @@ positional_call_type :: proc(
     index: ^Positional_Index, call: ^ast.Call_Expr,
     target: ^ast.Node, depth: int) -> Positional_Type {
     signature := initializer_call_signature(index, call)
-    if signature.local_type == nil && signature.declaration_id == 0 {
+    if signature.local_type == nil && signature.procedure_id == 0 {
         return {}
     }
     slot, local_type := initializer_call_slot(call, signature, target, index.register)
@@ -1817,6 +1916,12 @@ positional_registered_field_type :: proc(
         return {}
     }
     field := initializer_field_at(index.register, selected)
+    if field.procedure_id > 0 {
+        return {
+            kind = .Procedure,
+            procedure_id = field.procedure_id,
+        }
+    }
     return initializer_reference_type(
         index.register, &declaration, field.reference, field.array_id, depth)
 }
