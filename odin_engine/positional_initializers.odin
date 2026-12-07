@@ -9,7 +9,7 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
-INITIALIZER_REGISTER_LIMIT :: #config(INITIALIZER_REGISTER_LIMIT, 12 * 1024 * 1024)
+INITIALIZER_REGISTER_LIMIT :: #config(INITIALIZER_REGISTER_LIMIT, 16 * 1024 * 1024)
 INITIALIZER_TYPE_CHUNK_SIZE :: 256
 
 Registered_Type_Kind :: enum {
@@ -58,6 +58,7 @@ Registered_File :: struct {
     first_import: int,
     import_count: int,
     test_only: bool,
+    build_target: string,
 }
 
 Registered_Import :: struct {
@@ -77,10 +78,17 @@ Registered_Parameter :: struct {
     generic_name: string,
 }
 
+Registered_Result :: struct {
+    reference: Registered_Type_Reference,
+    array_id: int,
+    generic_name: string,
+}
+
 Registered_Field :: struct {
     name: string,
     reference: Registered_Type_Reference,
     array_id: int,
+    structure_id: int,
     procedure_id: int,
 }
 
@@ -97,6 +105,11 @@ Initializer_Lookup_Context :: struct {
 
 Initializer_Reference_Context :: struct {
     array_id: int,
+    file_id: int,
+}
+
+Initializer_Source_Context :: struct {
+    package_id: int,
     file_id: int,
 }
 
@@ -119,8 +132,8 @@ Registered_Procedure :: struct {
     file_id: int,
     first_parameter: int,
     parameter_count: int,
-    result_reference: Registered_Type_Reference,
-    result_array_id: int,
+    first_result: int,
+    result_count: int,
     generic: bool,
 }
 
@@ -138,6 +151,8 @@ Initializer_Register :: struct {
     procedures: [dynamic]Registered_Procedure,
     parameters: [dynamic][]Registered_Parameter,
     parameter_count: int,
+    results: [dynamic][]Registered_Result,
+    result_count: int,
     fields: [dynamic][]Registered_Field,
     field_count: int,
     exhausted: bool,
@@ -171,6 +186,11 @@ Initializer_Call_Signature :: struct {
     first_parameter: int,
     parameter_count: int,
     testing_expect_value: bool,
+}
+
+Initializer_Generic_Call :: struct {
+    name: string,
+    excluded: int,
 }
 
 POSITIONAL_STRUCT_RULE :: "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
@@ -211,6 +231,7 @@ Positional_Value_Binding :: struct {
     declaration: ^ast.Node,
     type: ^ast.Expr,
     value: ^ast.Expr,
+    result_slot: int,
     parameter: bool,
     qualifier_only: bool,
 }
@@ -305,6 +326,7 @@ initializer_register_init :: proc(
         types = make([dynamic][]Registered_Type, 0, allocator),
         procedures = make([dynamic]Registered_Procedure, 0, allocator),
         parameters = make([dynamic][]Registered_Parameter, 0, allocator),
+        results = make([dynamic][]Registered_Result, 0, allocator),
         fields = make([dynamic][]Registered_Field, 0, allocator),
     }
 }
@@ -341,6 +363,13 @@ initializer_append_chunked :: proc(
 initializer_parameter_at :: proc(
     register: ^Initializer_Register, index: int) -> ^Registered_Parameter {
     return &register.parameters[index / INITIALIZER_TYPE_CHUNK_SIZE][
+        index % INITIALIZER_TYPE_CHUNK_SIZE]
+}
+
+// Access a registered result by its zero-based index.
+initializer_result_at :: proc(
+    register: ^Initializer_Register, index: int) -> ^Registered_Result {
+    return &register.results[index / INITIALIZER_TYPE_CHUNK_SIZE][
         index % INITIALIZER_TYPE_CHUNK_SIZE]
 }
 
@@ -383,7 +412,7 @@ initializer_file_id :: proc(
 // Add one package and source file, copying identities out of parser scratch.
 initializer_register_file :: proc(
     register: ^Initializer_Register, path, package_name: string,
-    test_only: bool) -> int {
+    test_only: bool, build_target: string) -> int {
     directory := filepath.dir(path)
     package_id := initializer_package_id(register, directory, package_name)
     if package_id < 0 {
@@ -399,7 +428,8 @@ initializer_register_file :: proc(
         package_id = len(register.packages) - 1
     }
     copied_path, path_ok := initializer_register_copy(register, path)
-    if !path_ok ||
+    copied_target, target_ok := initializer_register_copy(register, build_target)
+    if !path_ok || !target_ok ||
        !initializer_register_reserve(
            Registered_File, &register.files, len(register.files)+1, register) {
         return -1
@@ -409,16 +439,33 @@ initializer_register_file :: proc(
         package_id = package_id,
         first_import = len(register.imports),
         test_only = test_only,
+        build_target = copied_target,
     })
     return len(register.files) - 1
 }
 
-// Resolve only explicit relative or absolute imports against supplied source files.
+// Resolve imports against supplied files or the paired stock Odin collection.
 initializer_import_directory :: proc(
     source_directory, target: string,
     allocator: runtime.Allocator) -> string {
     if strings.contains(target, ":") {
-        return ""
+        odin_root := os.get_env("ODIN_ENGINE_ODIN_ROOT", allocator)
+        separator := strings.index(target, ":")
+        if odin_root == "" || separator <= 0 {
+            return ""
+        }
+        collection := target[:separator]
+        package_name := target[separator+1:]
+        if collection != "core" && collection != "vendor" {
+            return ""
+        }
+        joined, join_error := filepath.join(
+            {odin_root, collection, package_name}, allocator)
+        if join_error != nil {
+            return ""
+        }
+        normalized, valid := initializer_normalize_path(joined, allocator)
+        return valid ? normalized : ""
     }
     path := target
     if !filepath.is_abs(target) {
@@ -440,7 +487,12 @@ initializer_import_binding :: proc(declaration: ^ast.Import_Decl) -> string {
     if len(declaration.name.text) > 0 {
         return declaration.name.text
     }
-    return filepath.base(strings.trim(declaration.relpath.text, "\""))
+    target := strings.trim(declaration.relpath.text, "\"")
+    separator := strings.index(target, ":")
+    if separator >= 0 {
+        return target[separator+1:]
+    }
+    return filepath.base(target)
 }
 
 // Record source-file imports and mark duplicate aliases as ambiguous.
@@ -595,9 +647,44 @@ initializer_type_reference :: proc(
     return {}
 }
 
+// Retain direct fields attached to one copied anonymous struct declaration.
+initializer_register_inline_struct :: proc(
+    register: ^Initializer_Register, package_id, file_id, node_id: int,
+    expression: ^ast.Expr) -> bool {
+    if node_id <= 0 {
+        return true
+    }
+    data: Initializer_Prepass_Data = {
+        register = register,
+        file_id = file_id,
+        package_id = package_id,
+    }
+    fields := initializer_register_struct_fields(&data, expression)
+    if !fields.valid {
+        return false
+    }
+    declaration := initializer_type_at(register, node_id-1)
+    declaration.first_field = fields.first
+    declaration.field_count = fields.count
+    return true
+}
+
+// Copy one nested array element identity when the expression is array-shaped.
+initializer_register_array_element_id :: proc(
+    register: ^Initializer_Register, source: Initializer_Source_Context,
+    reference: Registered_Type_Reference,
+    expression: ^ast.Expr, depth: int) -> int {
+    if reference.kind != .Array {
+        return 0
+    }
+    return initializer_register_element(
+        register, source,
+        initializer_array_element(expression), depth-1)
+}
+
 // Copy nested array element type facts without retaining source AST pointers.
 initializer_register_element :: proc(
-    register: ^Initializer_Register, package_id, file_id: int,
+    register: ^Initializer_Register, source: Initializer_Source_Context,
     expression: ^ast.Expr, depth: int) -> int {
     if expression == nil || depth <= 0 {
         return 0
@@ -606,28 +693,30 @@ initializer_register_element :: proc(
     if reference.kind == .Unknown {
         return 0
     }
-    element_id := 0
-    if reference.kind == .Array {
-        element := initializer_array_element(expression)
-        element_id = initializer_register_element(
-            register, package_id, file_id, element, depth-1)
-    }
+    element_id := initializer_register_array_element_id(
+        register, source, reference, expression, depth)
     copied_alias, alias_ok := initializer_register_copy(register, reference.name)
     copied_binding, binding_ok := initializer_register_copy(register, reference.binding)
     if !alias_ok || !binding_ok {
         return 0
     }
     entry: Registered_Type = {
-        package_id = package_id,
-        file_id = file_id,
+        package_id = source.package_id,
+        file_id = source.file_id,
         kind = reference.kind,
         alias_name = copied_alias,
         alias_binding = copied_binding,
         pointee_kind = reference.pointee_kind,
         element_id = element_id,
     }
-    return initializer_append_chunked(
+    node_id := initializer_append_chunked(
         Registered_Type, register, &register.types, &register.type_count, entry)
+    if reference.kind == .Struct &&
+       !initializer_register_inline_struct(
+           register, source.package_id, source.file_id, node_id, expression) {
+        return 0
+    }
+    return node_id
 }
 
 // Return the element syntax of an array, stripping transparent distinct wrappers.
@@ -681,7 +770,7 @@ initializer_register_declaration :: proc(
         package_id = declaration.package_id,
         file_id = declaration.file_id,
         name = copied_name,
-        kind = .Unknown if declaration.conditional else declaration.kind,
+        kind = declaration.kind,
         alias_name = copied_alias,
         alias_binding = copied_binding,
         pointee_kind = declaration.pointee_kind,
@@ -741,12 +830,15 @@ initializer_register_parameter :: proc(
     type_name, type_ok := initializer_register_copy(register, reference.name)
     binding, binding_ok := initializer_register_copy(register, reference.binding)
     copied_name, name_ok := initializer_register_copy(register, name)
-    generic_name := initializer_poly_name(field.type, 32)
+    generic_name := initializer_field_generic_name(field)
     copied_generic, generic_ok := initializer_register_copy(register, generic_name)
     array_id := 0
     if reference.kind == .Array {
         array_id = initializer_register_element(
-            register, data.package_id, data.file_id, field.type, 32)
+            register, {
+                package_id = data.package_id,
+                file_id = data.file_id,
+            }, field.type, 32)
     }
     if !type_ok || !binding_ok || !name_ok || !generic_ok || register.exhausted {
         return false
@@ -767,6 +859,24 @@ initializer_register_parameter :: proc(
         &register.parameter_count, parameter) > 0
 }
 
+// Retain copied element identities needed for array and inline-struct fields.
+initializer_register_field_element :: proc(
+    data: ^Initializer_Prepass_Data, field: ^ast.Field,
+    reference: Registered_Type_Reference) -> (int, int) {
+    if reference.kind != .Array && reference.kind != .Struct {
+        return 0, 0
+    }
+    element_id := initializer_register_element(
+        data.register, {
+            package_id = data.package_id,
+            file_id = data.file_id,
+        }, field.type, 32)
+    if reference.kind == .Struct {
+        return element_id, element_id
+    }
+    return element_id, 0
+}
+
 // Copy one direct, non-promoted struct field into the run-owned register.
 initializer_register_field :: proc(
     data: ^Initializer_Prepass_Data,
@@ -776,11 +886,8 @@ initializer_register_field :: proc(
     type_name, type_ok := initializer_register_copy(register, reference.name)
     binding, binding_ok := initializer_register_copy(register, reference.binding)
     copied_name, name_ok := initializer_register_copy(register, name)
-    array_id := 0
-    if reference.kind == .Array {
-        array_id = initializer_register_element(
-            register, data.package_id, data.file_id, field.type, 32)
-    }
+    array_id, structure_id := initializer_register_field_element(
+        data, field, reference)
     procedure_id := initializer_register_procedure(
         data, initializer_proc_type(field.type, 32))
     if !type_ok || !binding_ok || !name_ok || register.exhausted {
@@ -795,6 +902,7 @@ initializer_register_field :: proc(
             pointee_kind = reference.pointee_kind,
         },
         array_id = array_id,
+        structure_id = structure_id,
         procedure_id = procedure_id,
     }
     return initializer_append_chunked(
@@ -811,6 +919,8 @@ initializer_struct_type :: proc(expression: ^ast.Expr) -> ^ast.Struct_Type {
     case ^ast.Struct_Type:
         return item
     case ^ast.Distinct_Type:
+        return initializer_struct_type(item.type)
+    case ^ast.Helper_Type:
         return initializer_struct_type(item.type)
     }
     return nil
@@ -866,8 +976,20 @@ initializer_poly_name :: proc(expression: ^ast.Expr, depth: int) -> string {
     }
     #partial switch item in ast.unparen_expr(expression).derived {
     case ^ast.Poly_Type:
-        if item.specialization == nil && item.type != nil {
+        if item.type == nil {
+            return ""
+        }
+        if item.specialization == nil {
             return item.type.name
+        }
+        #partial switch specialization in ast.unparen_expr(
+            item.specialization).derived {
+        case ^ast.Typeid_Type:
+            return item.type.name
+        case ^ast.Ident:
+            if specialization.name == "typeid" {
+                return item.type.name
+            }
         }
     }
     return ""
@@ -879,7 +1001,7 @@ initializer_repeated_poly :: proc(procedure: ^ast.Proc_Type) -> bool {
         return false
     }
     for field in procedure.params.list {
-        name := initializer_poly_name(field.type, 32)
+        name := initializer_field_generic_name(field)
         count := len(field.names)
         if name == "" {
             continue
@@ -889,7 +1011,7 @@ initializer_repeated_poly :: proc(procedure: ^ast.Proc_Type) -> bool {
             if previous == field {
                 break
             }
-            if initializer_poly_name(previous.type, 32) == name {
+            if initializer_field_generic_name(previous) == name {
                 occurrences += max(1, len(previous.names))
             }
         }
@@ -900,17 +1022,104 @@ initializer_repeated_poly :: proc(procedure: ^ast.Proc_Type) -> bool {
     return false
 }
 
-// Check whether a fixed single result can classify a compound literal.
+// Extract a field's inferred or explicit bare polymorphic type parameter.
+initializer_field_generic_name :: proc(field: ^ast.Field) -> string {
+    if field == nil {
+        return ""
+    }
+    name := initializer_poly_name(field.type, 32)
+    if name != "" {
+        return name
+    }
+    for declaration in field.names {
+        name = initializer_poly_name(declaration, 32)
+        if name != "" {
+            return name
+        }
+    }
+    return ""
+}
+
+// Name a result that refers to one bare procedure type parameter.
+initializer_result_generic_name :: proc(
+    procedure: ^ast.Proc_Type, expression: ^ast.Expr) -> string {
+    name := initializer_poly_name(expression, 32)
+    if name != "" {
+        return name
+    }
+    if expression == nil {
+        return ""
+    }
+    item, valid := ast.unparen_expr(expression).derived.(^ast.Ident)
+    if !valid {
+        return ""
+    }
+    identifier := item.name
+    if procedure == nil || procedure.params == nil {
+        return ""
+    }
+    for field in procedure.params.list {
+        if initializer_field_generic_name(field) == identifier {
+            return identifier
+        }
+    }
+    return ""
+}
+
+// Check whether an ordered result can classify a compound literal.
 initializer_result_relevant :: proc(procedure: ^ast.Proc_Type) -> bool {
-    if positional_return_slot_count(procedure.results) != 1 {
+    for slot in 0..<positional_return_slot_count(procedure.results) {
+        expression := positional_return_slot_type(procedure.results, slot)
+        if initializer_result_generic_name(procedure, expression) != "" {
+            return true
+        }
+        reference := initializer_type_reference(expression, 32)
+        if reference.kind == .Struct || reference.kind == .Array ||
+            reference.kind == .Pointer ||
+            reference.kind == .Alias || reference.kind == .Imported_Alias ||
+            initializer_non_struct_aggregate(expression) {
+            return true
+        }
+    }
+    return false
+}
+
+// Copy one ordered result slot into the bounded register.
+initializer_register_result_slot :: proc(
+    data: ^Initializer_Prepass_Data, procedure: ^ast.Proc_Type,
+    expression: ^ast.Expr) -> bool {
+    register := data.register
+    reference := initializer_type_reference(expression, 32)
+    type_name, type_ok := initializer_register_copy(register, reference.name)
+    binding, binding_ok := initializer_register_copy(
+        register, reference.binding)
+    generic_name := initializer_result_generic_name(procedure, expression)
+    copied_generic, generic_ok := initializer_register_copy(
+        register, generic_name)
+    array_id := 0
+    if reference.kind == .Array {
+        array_id = initializer_register_element(
+            register, {
+                package_id = data.package_id,
+                file_id = data.file_id,
+            }, expression, 32)
+    }
+    if !type_ok || !binding_ok || !generic_ok || register.exhausted {
         return false
     }
-    expression := positional_return_slot_type(procedure.results, 0)
-    reference := initializer_type_reference(expression, 32)
-    return reference.kind == .Struct || reference.kind == .Array ||
-        reference.kind == .Pointer ||
-        reference.kind == .Alias || reference.kind == .Imported_Alias ||
-        initializer_non_struct_aggregate(expression)
+    result: Registered_Result = {
+        reference = {
+            kind = reference.kind,
+            name = type_name,
+            binding = binding,
+            pointee_kind = reference.pointee_kind,
+        },
+        array_id = array_id,
+        generic_name = copied_generic,
+    }
+    return initializer_append_chunked(
+        Registered_Result, register, &register.results,
+        &register.result_count, result) > 0
 }
 
 // Skip procedures with no parameter or result useful to initializer proof.
@@ -948,31 +1157,17 @@ initializer_register_parameters :: proc(
     return true
 }
 
-// Copy one fixed, non-polymorphic single result into the register.
-initializer_register_result :: proc(
+// Copy every ordered result so caller bindings retain their exact slot.
+initializer_register_results :: proc(
     data: ^Initializer_Prepass_Data,
-    procedure: ^ast.Proc_Type) -> (Registered_Type_Reference, int) {
-    if procedure.generic || !initializer_result_relevant(procedure) {
-        return {}, 0
+    procedure: ^ast.Proc_Type) -> bool {
+    for slot in 0..<positional_return_slot_count(procedure.results) {
+        expression := positional_return_slot_type(procedure.results, slot)
+        if !initializer_register_result_slot(data, procedure, expression) {
+            return false
+        }
     }
-    result_type := positional_return_slot_type(procedure.results, 0)
-    if initializer_poly_name(result_type, 32) != "" {
-        return {}, 0
-    }
-    reference := initializer_type_reference(result_type, 32)
-    name, name_ok := initializer_register_copy(data.register, reference.name)
-    binding, binding_ok := initializer_register_copy(
-        data.register, reference.binding)
-    if !name_ok || !binding_ok {
-        return {}, 0
-    }
-    reference.name, reference.binding = name, binding
-    array_id := 0
-    if reference.kind == .Array {
-        array_id = initializer_register_element(
-            data.register, data.package_id, data.file_id, result_type, 32)
-    }
-    return reference, array_id
+    return true
 }
 
 // Register a fixed or simply polymorphic procedure's ordered parameter slots.
@@ -988,12 +1183,15 @@ initializer_register_procedure :: proc(
     if !initializer_register_parameters(data, procedure) {
         return 0
     }
+    first_result := register.result_count
+    if !initializer_register_results(data, procedure) {
+        return 0
+    }
     if !initializer_register_reserve(
         Registered_Procedure, &register.procedures,
         len(register.procedures)+1, register) {
         return 0
     }
-    result_reference, result_array_id := initializer_register_result(data, procedure)
     if register.exhausted {
         return 0
     }
@@ -1002,8 +1200,8 @@ initializer_register_procedure :: proc(
         file_id = data.file_id,
         first_parameter = first,
         parameter_count = register.parameter_count - first,
-        result_reference = result_reference,
-        result_array_id = result_array_id,
+        first_result = first_result,
+        result_count = register.result_count - first_result,
         generic = procedure.generic,
     })
     return len(register.procedures)
@@ -1048,7 +1246,7 @@ initializer_declaration_fields :: proc(
     data: ^Initializer_Prepass_Data, declaration: ^ast.Value_Decl,
     reference: Registered_Type_Reference,
     conditional: bool) -> Registered_Field_Range {
-    if conditional || declaration.is_mutable || declaration.type != nil ||
+    if declaration.is_mutable || declaration.type != nil ||
        len(declaration.names) != 1 || len(declaration.values) != 1 ||
        reference.kind != .Struct {
         return {
@@ -1062,7 +1260,7 @@ initializer_declaration_fields :: proc(
 initializer_prepass_facts :: proc(
     data: ^Initializer_Prepass_Data, declaration: ^ast.Value_Decl,
     conditional: bool) -> Registered_Declaration_Facts {
-    if conditional || declaration.is_mutable || declaration.type != nil ||
+    if declaration.is_mutable || declaration.type != nil ||
        len(declaration.names) != 1 || len(declaration.values) != 1 {
         return {
             fields = {
@@ -1079,7 +1277,10 @@ initializer_prepass_facts :: proc(
     if facts.reference.kind == .Array {
         element := initializer_array_element(declaration.values[0])
         facts.element_id = initializer_register_element(
-            data.register, data.package_id, data.file_id, element, 32)
+            data.register, {
+                package_id = data.package_id,
+                file_id = data.file_id,
+            }, element, 32)
     }
     procedure_id := initializer_prepass_procedure(data, declaration.values[0])
     if procedure_id > 0 {
@@ -1148,6 +1349,37 @@ initializer_file_build_context :: proc(file: ^ast.File) -> (bool, bool) {
     return false, has_test
 }
 
+// Map one simple platform marker to Odin's `ODIN_OS` spelling.
+initializer_platform_target :: proc(text: string) -> string {
+    switch {
+    case strings.contains(text, "linux"):
+        return "Linux"
+    case strings.contains(text, "darwin"):
+        return "Darwin"
+    case strings.contains(text, "windows"):
+        return "Windows"
+    case strings.contains(text, "freebsd"):
+        return "FreeBSD"
+    case strings.contains(text, "openbsd"):
+        return "OpenBSD"
+    case strings.contains(text, "netbsd"):
+        return "NetBSD"
+    case strings.contains(text, "unix"):
+        return "Unix"
+    }
+    return ""
+}
+
+// Retain one simple platform build target from a direct tag or filename.
+initializer_file_build_target :: proc(file: ^ast.File) -> string {
+    for tag in file.tags {
+        if strings.starts_with(tag.text, "#+build ") {
+            return initializer_platform_target(tag.text)
+        }
+    }
+    return initializer_platform_target(filepath.base(file.fullpath))
+}
+
 // File tags can restrict declarations beyond their package.
 initializer_file_privacy :: proc(file: ^ast.File) -> (bool, bool) {
     for tag in file.tags {
@@ -1171,6 +1403,19 @@ visit_initializer_prepass :: proc(
     return visitor
 }
 
+// Copy every parsed import into one registered file, or reject prepass failure.
+initializer_register_parsed_imports :: proc(
+    register: ^Initializer_Register, file: ^ast.File, file_id: int,
+    allocator: runtime.Allocator) -> bool {
+    for declaration in file.imports {
+        if !initializer_register_import(
+            register, file_id, declaration, allocator) {
+            return false
+        }
+    }
+    return true
+}
+
 // Retain compact facts from one parsed file without retaining its syntax tree.
 initializer_register_parsed_file :: proc(
     register: ^Initializer_Register, file: ^ast.File, normalized: string,
@@ -1180,15 +1425,14 @@ initializer_register_parsed_file :: proc(
     }
     conditional_file, test_file := initializer_file_build_context(file)
     file_id := initializer_register_file(
-        register, normalized, file.pkg_name, test_file)
+        register, normalized, file.pkg_name, test_file,
+        initializer_file_build_target(file))
     if file_id < 0 {
         return false
     }
-    for declaration in file.imports {
-        if !initializer_register_import(
-            register, file_id, declaration, scratch_allocator) {
-            return false
-        }
+    if !initializer_register_parsed_imports(
+        register, file, file_id, scratch_allocator) {
+        return false
     }
     positional_index := index_positional_file(file, nil, scratch_allocator)
     private_file, file_scope_only := initializer_file_privacy(file)
@@ -1322,21 +1566,27 @@ positional_index_declaration :: proc(
     }
 }
 
-// Retain only a locally provable type syntax for assignment root lookup.
-positional_declaration_value_type :: proc(
-    declaration: ^ast.Value_Decl) -> (^ast.Expr, ^ast.Expr) {
+// Retain a single exact value for each expanded inferred declaration slot.
+positional_declaration_value_slot :: proc(
+    declaration: ^ast.Value_Decl, slot: int) -> (^ast.Expr, ^ast.Expr) {
     if declaration.type != nil {
         return declaration.type, nil
     }
-    if len(declaration.names) != 1 || len(declaration.values) != 1 {
-        return nil, nil
-    }
-    value := ast.unparen_expr(declaration.values[0])
-    literal, valid := value.derived.(^ast.Comp_Lit)
-    if !valid {
+    if len(declaration.values) == len(declaration.names) {
+        value := declaration.values[slot]
+        if literal, typed := ast.unparen_expr(value).derived.(
+            ^ast.Comp_Lit); typed && literal.type != nil {
+            return literal.type, nil
+        }
         return nil, value
     }
-    return literal.type, value if literal.type == nil else nil
+    if len(declaration.values) == 1 && len(declaration.names) > 1 {
+        #partial switch _ in ast.unparen_expr(declaration.values[0]).derived {
+        case ^ast.Call_Expr, ^ast.Type_Assertion:
+            return nil, declaration.values[0]
+        }
+    }
+    return nil, nil
 }
 
 // Index assignment roots without letting same-named sibling procedures collide.
@@ -1351,12 +1601,13 @@ positional_index_value_declaration :: proc(
         _, file_scope := scope.derived.(^ast.File)
         qualifier_only = qualifier_only || file_scope
     }
-    value_type, value := positional_declaration_value_type(declaration)
-    for name in declaration.names {
+    for name, slot in declaration.names {
         identifier, valid := identifier_name(name)
-        if !valid {
+        if !valid || identifier == "_" {
             continue
         }
+        value_type, value := positional_declaration_value_slot(
+            declaration, slot)
         append(&index.value_bindings, Positional_Value_Binding{
             name = identifier,
             scope = scope,
@@ -1364,6 +1615,8 @@ positional_index_value_declaration :: proc(
             declaration = cast(^ast.Node)declaration,
             type = value_type if !qualifier_only else nil,
             value = value if !qualifier_only else nil,
+            result_slot = slot if len(declaration.values) == 1 &&
+                len(declaration.names) > 1 else 0,
             qualifier_only = qualifier_only,
         })
     }
@@ -1571,6 +1824,70 @@ initializer_declaration_visible :: proc(
     return requester.test_only && requester.package_id == declaration.package_id
 }
 
+// Match one file target to a proven compile-time platform branch.
+initializer_build_target_matches :: proc(declared, proved: string) -> bool {
+    if declared == "" || proved == "" {
+        return false
+    }
+    if declared == proved {
+        return true
+    }
+    return declared == "Unix" &&
+        (proved == "Linux" || proved == "Darwin" || proved == "FreeBSD" ||
+         proved == "OpenBSD" || proved == "NetBSD")
+}
+
+// Read one positive `ODIN_OS == .Target` expression without evaluating it.
+initializer_when_build_target :: proc(condition: ^ast.Expr) -> string {
+    binary, valid := ast.unparen_expr(condition).derived.(^ast.Binary_Expr)
+    if !valid || binary.op.kind != .Cmp_Eq {
+        return ""
+    }
+    identifier: ^ast.Ident
+    selector: ^ast.Implicit_Selector_Expr
+    if left, left_valid := ast.unparen_expr(binary.left).derived.(^ast.Ident);
+       left_valid {
+        identifier = left
+        selector, _ = ast.unparen_expr(
+            binary.right).derived.(^ast.Implicit_Selector_Expr)
+    } else {
+        right, right_valid := ast.unparen_expr(
+            binary.right).derived.(^ast.Ident)
+        identifier = right if right_valid else nil
+        selector, _ = ast.unparen_expr(
+            binary.left).derived.(^ast.Implicit_Selector_Expr)
+    }
+    if identifier == nil || selector == nil || identifier.name != "ODIN_OS" {
+        return ""
+    }
+    return selector.field.name
+}
+
+// Prove a conditional declaration from the requester's file or enclosing when.
+initializer_conditional_declaration_visible :: proc(
+    register: ^Initializer_Register, declaration: Registered_Type,
+    index: ^Positional_Index, reference: ^ast.Node) -> bool {
+    file := register.files[declaration.file_id]
+    requester := register.files[index.file_id]
+    if initializer_build_target_matches(
+        file.build_target, requester.build_target) {
+        return true
+    }
+    child := reference
+    for parent := index.parents[child]; parent != nil;
+        parent = index.parents[parent] {
+        statement, is_when := parent.derived.(^ast.When_Stmt)
+        if is_when && cast(^ast.Node)statement.body == child &&
+           initializer_build_target_matches(
+               file.build_target,
+               initializer_when_build_target(statement.cond)) {
+            return true
+        }
+        child = parent
+    }
+    return false
+}
+
 // Resolve registered aliases with a bounded cycle guard and visibility check.
 initializer_registered_type :: proc(
     register: ^Initializer_Register,
@@ -1675,6 +1992,11 @@ initializer_registered_node :: proc(
     case .Non_Struct:
         return {
             kind = .Non_Struct,
+            registered_id = node_id,
+            requester_package_id = requester.package_id,
+            package_directory = register.packages[
+                declaration.package_id].directory,
+            declaration_name = declaration.name,
         }
     case .Array:
         return {
@@ -1829,7 +2151,8 @@ positional_type :: proc(
 
 // Find an unambiguous registered procedure visible from the caller.
 initializer_call_declaration :: proc(
-    index: ^Positional_Index, package_id: int, name: string) -> int {
+    index: ^Positional_Index, package_id: int, name: string,
+    reference: ^ast.Node) -> int {
     if package_id < 0 {
         return -1
     }
@@ -1838,9 +2161,13 @@ initializer_call_declaration :: proc(
         return -1
     }
     declaration := initializer_type_at(index.register, id)^
-    if declaration.kind != .Procedure || declaration.ambiguous ||
-       !initializer_declaration_visible(
-           index.register, declaration, index.file_id) ||
+    visible := initializer_declaration_visible(
+        index.register, declaration, index.file_id)
+    if declaration.conditional {
+        visible = initializer_conditional_declaration_visible(
+            index.register, declaration, index, reference)
+    }
+    if declaration.kind != .Procedure || declaration.ambiguous || !visible ||
        (declaration.is_private && package_id != index.package_id) {
         return -1
     }
@@ -1850,8 +2177,8 @@ initializer_call_declaration :: proc(
 // Retrieve a registered signature after package and visibility checks.
 initializer_registered_signature :: proc(
     index: ^Positional_Index, package_id: int,
-    name: string) -> Initializer_Call_Signature {
-    id := initializer_call_declaration(index, package_id, name)
+    name: string, reference: ^ast.Node) -> Initializer_Call_Signature {
+    id := initializer_call_declaration(index, package_id, name, reference)
     if id < 0 {
         return {}
     }
@@ -1895,7 +2222,8 @@ initializer_identifier_signature :: proc(
     if initializer_has_using_import(index.register, index.file_id) {
         return {}
     }
-    return initializer_registered_signature(index, index.package_id, callee.name)
+    return initializer_registered_signature(
+        index, index.package_id, callee.name, cast(^ast.Node)callee)
 }
 
 // Resolve an imported procedure only through an unshadowed file-local binding.
@@ -1928,7 +2256,8 @@ initializer_selector_signature :: proc(
     }
     package_id := initializer_import_package(
         index.register, index.file_id, qualifier.name)
-    return initializer_registered_signature(index, package_id, callee.field.name)
+    return initializer_registered_signature(
+        index, package_id, callee.field.name, cast(^ast.Node)callee)
 }
 
 // Resolve a selector call through an exact direct procedure field.
@@ -2121,8 +2450,12 @@ initializer_reference_type :: proc(
     ctx: Initializer_Reference_Context, depth: int) -> Positional_Type {
     #partial switch reference.kind {
     case .Struct:
+        if ctx.array_id <= 0 {
+            return {}
+        }
         return {
             kind = .Struct,
+            registered_id = ctx.array_id,
         }
     case .Non_Struct:
         return {
@@ -2183,22 +2516,77 @@ initializer_parameter_generic :: proc(
         return initializer_parameter_at(
             register, signature.first_parameter+slot).generic_name
     }
-    selected: ^ast.Expr
+    selected: ^ast.Field
     current := 0
     for field in signature.local_type.params.list {
         count := max(1, len(field.names))
         if slot >= current && slot < current+count {
-            selected = field.type
+            selected = field
             break
         }
         current += count
     }
-    return initializer_poly_name(selected, 32)
+    return initializer_field_generic_name(selected)
 }
 
-// Resolve the one fixed result declared by an exact local or registered call.
+// Resolve one local result slot from an exact procedure literal signature.
+positional_local_call_result_type :: proc(
+    index: ^Positional_Index, call: ^ast.Call_Expr,
+    signature: Initializer_Call_Signature,
+    selected, depth: int) -> Positional_Type {
+    if selected < 0 ||
+       selected >= positional_return_slot_count(signature.local_type.results) {
+        return {}
+    }
+    result_type := positional_return_slot_type(
+        signature.local_type.results, selected)
+    generic_name := initializer_result_generic_name(
+        signature.local_type, result_type)
+    if generic_name != "" {
+        return positional_generic_name_call_type(
+            index, call, signature, {
+                name = generic_name,
+                excluded = -1,
+            }, depth-1)
+    }
+    return positional_type(index, result_type, depth-1)
+}
+
+// Resolve one registered result slot through its declaration-file context.
+positional_registered_call_result_type :: proc(
+    index: ^Positional_Index, call: ^ast.Call_Expr,
+    signature: Initializer_Call_Signature,
+    selected, depth: int) -> Positional_Type {
+    if signature.procedure_id <= 0 ||
+       signature.procedure_id > len(index.register.procedures) {
+        return {}
+    }
+    procedure := index.register.procedures[signature.procedure_id-1]
+    if selected < 0 || selected >= procedure.result_count {
+        return {}
+    }
+    result := initializer_result_at(
+        index.register, procedure.first_result+selected)
+    if result.generic_name != "" {
+        return positional_generic_name_call_type(
+            index, call, signature, {
+                name = result.generic_name,
+                excluded = -1,
+            }, depth-1)
+    }
+    return initializer_reference_type(index.register, &Registered_Type{
+        package_id = procedure.package_id,
+        file_id = procedure.file_id,
+    }, result.reference, {
+        array_id = result.array_id,
+        file_id = index.file_id,
+    }, depth)
+}
+
+// Resolve the result slot declared by an exact local or registered call.
 positional_call_result_type :: proc(
-    index: ^Positional_Index, call: ^ast.Call_Expr, depth: int) -> Positional_Type {
+    index: ^Positional_Index, call: ^ast.Call_Expr,
+    selected, depth: int) -> Positional_Type {
     if depth <= 0 || call == nil {
         return {}
     }
@@ -2207,31 +2595,35 @@ positional_call_result_type :: proc(
         return {}
     }
     if signature.local_type != nil {
-        if signature.local_type.generic ||
-           positional_return_slot_count(signature.local_type.results) != 1 {
-            return {}
+        return positional_local_call_result_type(
+            index, call, signature, selected, depth)
+    }
+    return positional_registered_call_result_type(
+        index, call, signature, selected, depth)
+}
+
+// Resolve independent operator and assertion expressions without path ambiguity.
+positional_expression_operator_type :: proc(
+    index: ^Positional_Index, expression: ^ast.Expr,
+    depth: int) -> Positional_Type {
+    #partial switch item in ast.unparen_expr(expression).derived {
+    case ^ast.Unary_Expr:
+        if item.op.kind == .And {
+            return positional_address_type(index, item.expr, depth-1)
         }
-        result_type := positional_return_slot_type(signature.local_type.results, 0)
-        if initializer_poly_name(result_type, 32) != "" {
-            return {}
+        if positional_type_preserving_unary(item.op.kind) {
+            return positional_expression_type(index, item.expr, depth-1)
         }
-        return positional_type(index, result_type, depth-1)
+    case ^ast.Binary_Expr:
+        return positional_binary_expression_type(index, item, depth-1)
+    case ^ast.Type_Assertion:
+        return positional_type(index, item.type, depth-1)
+    case ^ast.Ternary_If_Expr:
+        return positional_ternary_expression_type(index, item.x, item.y, depth-1)
+    case ^ast.Ternary_When_Expr:
+        return positional_ternary_expression_type(index, item.x, item.y, depth-1)
     }
-    if signature.procedure_id <= 0 ||
-       signature.procedure_id > len(index.register.procedures) {
-        return {}
-    }
-    procedure := index.register.procedures[signature.procedure_id-1]
-    if procedure.generic || procedure.result_reference.kind == .Unknown {
-        return {}
-    }
-    return initializer_reference_type(index.register, &Registered_Type{
-        package_id = procedure.package_id,
-        file_id = procedure.file_id,
-    }, procedure.result_reference, {
-        array_id = procedure.result_array_id,
-        file_id = index.file_id,
-    }, depth)
+    return {}
 }
 
 // Resolve independent type evidence for one generic sibling expression.
@@ -2247,15 +2639,76 @@ positional_expression_type :: proc(
             return positional_type(index, item.type, depth-1)
         }
     case ^ast.Call_Expr:
-        return positional_call_result_type(index, item, depth-1)
-    case ^ast.Unary_Expr:
-        if item.op.kind == .And {
-            return positional_address_type(index, item.expr, depth-1)
-        }
+        return positional_call_result_type(index, item, 0, depth-1)
     case ^ast.Ident, ^ast.Selector_Expr, ^ast.Index_Expr, ^ast.Deref_Expr:
         return positional_assignment_target_type(index, expression, depth-1)
     }
+    return positional_expression_operator_type(index, expression, depth)
+}
+
+// Identify unary operators whose result retains the operand's exact type.
+positional_type_preserving_unary :: proc(op: tokenizer.Token_Kind) -> bool {
+    #partial switch op {
+    case .Add, .Sub, .Xor:
+        return true
+    }
+    return false
+}
+
+// Identify binary operators whose output can retain one exact operand type.
+positional_type_preserving_binary :: proc(op: tokenizer.Token_Kind) -> bool {
+    #partial switch op {
+    case .Add, .Sub, .Mul, .Quo, .Mod, .Mod_Mod,
+         .And, .Or, .Xor, .And_Not, .Shl, .Shr:
+        return true
+    }
+    return false
+}
+
+// Return one ternary result type only when its value branches agree.
+positional_ternary_expression_type :: proc(
+    index: ^Positional_Index, first, second: ^ast.Expr,
+    depth: int) -> Positional_Type {
+    left := positional_expression_type(index, first, depth-1)
+    right := positional_expression_type(index, second, depth-1)
+    if left.kind == .Unknown || right.kind == .Unknown {
+        return {}
+    }
+    return left if positional_same_type(left, right) else {}
+}
+
+// Resolve a type-preserving binary result only from agreeing exact operands.
+positional_binary_expression_type :: proc(
+    index: ^Positional_Index, expression: ^ast.Binary_Expr,
+    depth: int) -> Positional_Type {
+    if !positional_type_preserving_binary(expression.op.kind) {
+        return {}
+    }
+    left := positional_expression_type(index, expression.left, depth-1)
+    right := positional_expression_type(index, expression.right, depth-1)
+    if left.kind == .Unknown {
+        return right if positional_aggregate_result(right) else {}
+    }
+    if right.kind == .Unknown {
+        return left if positional_aggregate_result(left) else {}
+    }
+    if positional_same_type(left, right) {
+        return left
+    }
+    if positional_aggregate_result(left) {
+        return left
+    }
+    if positional_aggregate_result(right) {
+        return right
+    }
     return {}
+}
+
+// Limit operand-to-result evidence to values that can carry compound literals.
+positional_aggregate_result :: proc(value: Positional_Type) -> bool {
+    return value.kind == .Struct || value.kind == .Array ||
+        value.kind == .Non_Struct && (
+            value.expression != nil || value.registered_id > 0)
 }
 
 // Compare concrete type identities without collapsing aggregate kind alone.
@@ -2280,13 +2733,12 @@ positional_same_type :: proc(left, right: Positional_Type) -> bool {
         left.declaration_name == right.declaration_name
 }
 
-// Infer a bare type parameter from the other mapped arguments in the call.
-positional_generic_call_type :: proc(
+// Infer a bare type parameter from independently proven mapped arguments.
+positional_generic_name_call_type :: proc(
     index: ^Positional_Index, call: ^ast.Call_Expr,
-    signature: Initializer_Call_Signature, selected, depth: int) -> Positional_Type {
-    generic_name := initializer_parameter_generic(
-        signature, index.register, selected)
-    if generic_name == "" {
+    signature: Initializer_Call_Signature,
+    generic: Initializer_Generic_Call, depth: int) -> Positional_Type {
+    if generic.name == "" {
         return {}
     }
     resolved: Positional_Type
@@ -2299,12 +2751,15 @@ positional_generic_call_type :: proc(
         }
         slot, _ := initializer_call_parameter(
             signature, index.register, position, name)
-        if slot == selected || slot < 0 ||
+        if slot == generic.excluded || slot < 0 ||
            initializer_parameter_generic(
-               signature, index.register, slot) != generic_name {
+               signature, index.register, slot) != generic.name {
             continue
         }
         candidate := positional_expression_type(index, value, depth-1)
+        if candidate.kind == .Unknown {
+            candidate = positional_type(index, value, depth-1)
+        }
         if candidate.kind == .Unknown {
             continue
         }
@@ -2314,6 +2769,18 @@ positional_generic_call_type :: proc(
         resolved = candidate
     }
     return resolved
+}
+
+// Infer the generic type of one selected parameter slot.
+positional_generic_call_type :: proc(
+    index: ^Positional_Index, call: ^ast.Call_Expr,
+    signature: Initializer_Call_Signature, selected, depth: int) -> Positional_Type {
+    return positional_generic_name_call_type(
+        index, call, signature, {
+            name = initializer_parameter_generic(
+                signature, index.register, selected),
+            excluded = selected,
+        }, depth)
 }
 
 // Preserve the origin of a proof without changing its aggregate classification.
@@ -2328,6 +2795,8 @@ positional_with_proof :: proc(
         proof = proof,
         package_directory = resolved.package_directory,
         declaration_name = resolved.declaration_name,
+        resolved_kind = resolved.resolved_kind,
+        pointer_depth = resolved.pointer_depth,
     }
 }
 
@@ -2408,6 +2877,27 @@ positional_local_field_type :: proc(
     return positional_type(index, selected, depth-1)
 }
 
+// Resolve one selected registered field after its declaration was identified.
+positional_registered_field_reference :: proc(
+    index: ^Positional_Index, declaration: ^Registered_Type,
+    field: ^Registered_Field, depth: int) -> Positional_Type {
+    if field.procedure_id > 0 {
+        return {
+            kind = .Procedure,
+            procedure_id = field.procedure_id,
+        }
+    }
+    element_id := field.array_id
+    if field.reference.kind == .Struct {
+        element_id = field.structure_id
+    }
+    return initializer_reference_type(
+        index.register, declaration, field.reference, {
+            array_id = element_id,
+            file_id = index.file_id,
+        }, depth)
+}
+
 // Resolve one exact direct field from a registered canonical struct declaration.
 positional_registered_field_type :: proc(
     index: ^Positional_Index, base: Positional_Type,
@@ -2432,18 +2922,9 @@ positional_registered_field_type :: proc(
     if selected < 0 {
         return {}
     }
-    field := initializer_field_at(index.register, selected)
-    if field.procedure_id > 0 {
-        return {
-            kind = .Procedure,
-            procedure_id = field.procedure_id,
-        }
-    }
-    return initializer_reference_type(
-        index.register, &declaration, field.reference, {
-            array_id = field.array_id,
-            file_id = index.file_id,
-        }, depth)
+    return positional_registered_field_reference(
+        index, &declaration,
+        initializer_field_at(index.register, selected), depth)
 }
 
 // Resolve an initializer member only when its containing literal is a direct struct.
@@ -2461,12 +2942,16 @@ positional_named_field_type :: proc(
     if !valid {
         return {}
     }
-    name, named := identifier_name(field.field)
-    if !named {
+    base := positional_literal_type(index, literal, depth-1)
+    if base.kind == .Array {
+        return positional_with_proof(
+            positional_array_type(index, base, depth-1), .Nested_Element)
+    }
+    if base.kind != .Struct {
         return {}
     }
-    base := positional_literal_type(index, literal, depth-1)
-    if base.kind != .Struct {
+    name, named := identifier_name(field.field)
+    if !named {
         return {}
     }
     if base.expression != nil {
@@ -2475,6 +2960,40 @@ positional_named_field_type :: proc(
     }
     return positional_with_proof(
         positional_registered_field_type(index, base, name, depth), .Named_Field)
+}
+
+// Resolve a parameter default only from the parameter's declared field type.
+positional_parameter_default_type :: proc(
+    index: ^Positional_Index, field: ^ast.Field,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    if field.default_value == nil || field.default_value != node {
+        return {}
+    }
+    procedure: ^ast.Proc_Lit
+    for parent := index.parents[cast(^ast.Node)field];
+         parent != nil; parent = index.parents[parent] {
+        literal, found := parent.derived.(^ast.Proc_Lit)
+        if found {
+            procedure = literal
+            break
+        }
+    }
+    if procedure == nil || procedure.type == nil ||
+       procedure.type.params == nil {
+        return {}
+    }
+    belongs := false
+    for parameter in procedure.type.params.list {
+        if parameter == field {
+            belongs = true
+            break
+        }
+    }
+    if !belongs {
+        return {}
+    }
+    return positional_with_proof(
+        positional_type(index, field.type, depth-1), .Declared_Type)
 }
 
 // Resolve a direct field without attaching initializer-specific proof metadata.
@@ -2586,6 +3105,28 @@ positional_address_type :: proc(
         positional_assignment_target_type(index, operand, depth-1))
 }
 
+// Resolve operator results for inferred values without changing path ownership.
+positional_value_operator_type :: proc(
+    index: ^Positional_Index, expression: ^ast.Expr,
+    depth: int) -> Positional_Type {
+    #partial switch item in ast.unparen_expr(expression).derived {
+    case ^ast.Unary_Expr:
+        if item.op.kind == .And {
+            return positional_address_type(index, item.expr, depth-1)
+        }
+        if positional_type_preserving_unary(item.op.kind) {
+            return positional_expression_type(index, item.expr, depth-1)
+        }
+    case ^ast.Binary_Expr:
+        return positional_binary_expression_type(index, item, depth-1)
+    case ^ast.Ternary_If_Expr:
+        return positional_ternary_expression_type(index, item.x, item.y, depth-1)
+    case ^ast.Ternary_When_Expr:
+        return positional_ternary_expression_type(index, item.x, item.y, depth-1)
+    }
+    return {}
+}
+
 // Resolve copies, address-of paths, and the predeclared `new(T, ...)` root.
 positional_value_expression_type :: proc(
     index: ^Positional_Index, value: ^ast.Expr, depth: int) -> Positional_Type {
@@ -2596,10 +3137,8 @@ positional_value_expression_type :: proc(
     #partial switch item in expression.derived {
     case ^ast.Ident:
         return positional_value_binding_type(index, item, depth-1)
-    case ^ast.Unary_Expr:
-        if item.op.kind == .And {
-            return positional_address_type(index, item.expr, depth-1)
-        }
+    case ^ast.Selector_Expr, ^ast.Index_Expr, ^ast.Deref_Expr:
+        return positional_assignment_target_type(index, value, depth-1)
     case ^ast.Call_Expr:
         if positional_predeclared_new(index, item) &&
            len(item.args) > 0 {
@@ -2608,8 +3147,9 @@ positional_value_expression_type :: proc(
                 expression = ast.unparen_expr(item.args[0]),
             }
         }
+        return positional_call_result_type(index, item, 0, depth-1)
     }
-    return {}
+    return positional_value_operator_type(index, expression, depth)
 }
 
 // Resolve one nearest assignment root, treating unsupported nearer bindings as blockers.
@@ -2622,6 +3162,23 @@ positional_value_binding_type :: proc(
     binding := index.value_bindings[best]
     if binding.type != nil {
         return positional_type(index, binding.type, depth-1)
+    }
+    if binding.value != nil {
+        value := ast.unparen_expr(binding.value)
+        if assertion, asserted := value.derived.(^ast.Type_Assertion); asserted {
+            if binding.result_slot == 0 {
+                return positional_type(index, assertion.type, depth-1)
+            }
+            return {
+                kind = .Non_Struct,
+            }
+        }
+        if call, call_valid := value.derived.(^ast.Call_Expr); call_valid {
+            if !positional_predeclared_new(index, call) {
+                return positional_call_result_type(
+                    index, call, binding.result_slot, depth-1)
+            }
+        }
     }
     return positional_value_expression_type(index, binding.value, depth-1)
 }
@@ -2672,10 +3229,22 @@ positional_assignment_target_type :: proc(
 }
 
 // Match a plain-assignment RHS to its exact destination slot.
+positional_type_preserving_compound_assignment :: proc(
+    op: tokenizer.Token_Kind) -> bool {
+    #partial switch op {
+    case .Add_Eq, .Sub_Eq, .Mul_Eq, .Quo_Eq, .Mod_Eq, .Mod_Mod_Eq,
+         .And_Eq, .Or_Eq, .Xor_Eq, .And_Not_Eq, .Shl_Eq, .Shr_Eq:
+        return true
+    }
+    return false
+}
+
+// Match a supported RHS slot to its exact assignment destination.
 positional_assignment_type :: proc(
     index: ^Positional_Index, statement: ^ast.Assign_Stmt,
     node: ^ast.Node, depth: int) -> Positional_Type {
-    if statement.op.kind != .Eq ||
+    if (statement.op.kind != .Eq &&
+        !positional_type_preserving_compound_assignment(statement.op.kind)) ||
        len(statement.lhs) != len(statement.rhs) ||
        len(statement.rhs) == 0 {
         return {}
@@ -2695,18 +3264,6 @@ positional_assignment_type :: proc(
     return positional_with_proof(
         positional_assignment_target_type(index, statement.lhs[selected], depth),
         .Assignment_Target)
-}
-
-// Resolve a typed declaration only for one of its direct values.
-positional_declared_literal_type :: proc(
-    index: ^Positional_Index, declaration: ^ast.Value_Decl,
-    node: ^ast.Node, depth: int) -> Positional_Type {
-    for value in declaration.values {
-        if value == node {
-            return positional_type(index, declaration.type, depth-1)
-        }
-    }
-    return {}
 }
 
 // Count expanded declared result slots without inferring multi-value expressions.
@@ -2785,6 +3342,156 @@ positional_literal_parent :: proc(
     return node, parent
 }
 
+// Propagate expectation through one wrapper or type-preserving unary operation.
+positional_unary_parent_type :: proc(
+    index: ^Positional_Index, parent: ^ast.Node,
+    expression: ^ast.Unary_Expr, depth: int) -> Positional_Type {
+    if expression != nil && !positional_type_preserving_unary(expression.op.kind) {
+        return {}
+    }
+    return positional_expression_parent_type(index, parent, depth-1)
+}
+
+// Resolve a literal's expected type from one type-preserving binary sibling.
+positional_binary_parent_type :: proc(
+    index: ^Positional_Index, parent: ^ast.Node, node: ^ast.Node,
+    expression: ^ast.Binary_Expr, depth: int) -> Positional_Type {
+    type_preserving := positional_type_preserving_binary(expression.op.kind)
+    if !type_preserving && expression.op.kind != .Cmp_Eq &&
+       expression.op.kind != .Not_Eq {
+        return {}
+    }
+    sibling: ^ast.Expr
+    if expression.left == node {
+        sibling = expression.right
+    } else if expression.right == node {
+        sibling = expression.left
+    }
+    expected := positional_expression_type(index, sibling, depth-1)
+    if positional_aggregate_result(expected) {
+        return expected
+    }
+    if !type_preserving {
+        return {}
+    }
+    return positional_expression_parent_type(index, parent, depth-1)
+}
+
+// Propagate an outer or independently typed peer expectation into ternary values.
+positional_ternary_parent_type :: proc(
+    index: ^Positional_Index, parent, node: ^ast.Node,
+    branches: [2]^ast.Expr, depth: int) -> Positional_Type {
+    sibling: ^ast.Expr
+    if branches[0] == node {
+        sibling = branches[1]
+    } else if branches[1] == node {
+        sibling = branches[0]
+    } else {
+        return {}
+    }
+    expected := positional_expression_type(index, sibling, depth-1)
+    if positional_aggregate_result(expected) {
+        return expected
+    }
+    return positional_expression_parent_type(index, parent, depth-1)
+}
+
+// Resolve one directly typed declaration value's expected type.
+positional_declared_value_type :: proc(
+    index: ^Positional_Index, declaration: ^ast.Value_Decl,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    for value in declaration.values {
+        if value == node {
+            return positional_with_proof(
+                positional_type(index, declaration.type, depth-1), .Declared_Type)
+        }
+    }
+    return {}
+}
+
+// Resolve one nested element through its enclosing aggregate literal.
+positional_nested_parent_type :: proc(
+    index: ^Positional_Index, literal: ^ast.Comp_Lit,
+    depth: int) -> Positional_Type {
+    base := positional_literal_type(index, literal, depth-1)
+    return positional_with_proof(
+        positional_array_type(index, base, depth-1), .Nested_Element)
+}
+
+// Resolve a field value after separating call arguments from aggregate fields.
+positional_field_value_parent_type :: proc(
+    index: ^Positional_Index, field: ^ast.Field_Value,
+    node: ^ast.Node, depth: int) -> Positional_Type {
+    call_type := positional_named_call_type(index, field, node, depth)
+    if call_type.kind != .Unknown {
+        return call_type
+    }
+    return positional_named_field_type(index, field, node, depth)
+}
+
+// Resolve transparent and operator parents while marking unrelated parent kinds.
+positional_operator_parent_type :: proc(
+    index: ^Positional_Index, parent, node: ^ast.Node,
+    depth: int) -> (Positional_Type, bool) {
+    #partial switch item in parent.derived {
+    case ^ast.Paren_Expr:
+        return positional_unary_parent_type(index, parent, nil, depth), true
+    case ^ast.Unary_Expr:
+        return positional_unary_parent_type(index, parent, item, depth), true
+    case ^ast.Binary_Expr:
+        return positional_binary_parent_type(
+            index, parent, node, item, depth), true
+    case ^ast.Ternary_If_Expr:
+        return positional_ternary_parent_type(
+            index, parent, node, {item.x, item.y}, depth), true
+    case ^ast.Ternary_When_Expr:
+        return positional_ternary_parent_type(
+            index, parent, node, {item.x, item.y}, depth), true
+    }
+    return {}, false
+}
+
+// Resolve terminal declaration, aggregate, call, return, and assignment parents.
+positional_terminal_parent_type :: proc(
+    index: ^Positional_Index, parent, node: ^ast.Node,
+    depth: int) -> Positional_Type {
+    #partial switch item in parent.derived {
+    case ^ast.Value_Decl:
+        return positional_declared_value_type(index, item, node, depth)
+    case ^ast.Comp_Lit:
+        return positional_nested_parent_type(index, item, depth)
+    case ^ast.Call_Expr:
+        return positional_call_type(index, item, node, depth)
+    case ^ast.Field_Value:
+        return positional_field_value_parent_type(index, item, node, depth)
+    case ^ast.Field:
+        return positional_parameter_default_type(index, item, node, depth)
+    case ^ast.Return_Stmt:
+        return positional_return_type(index, item, node, depth)
+    case ^ast.Assign_Stmt:
+        return positional_assignment_type(index, item, node, depth)
+    }
+    return {}
+}
+
+// Resolve expected type through one transparent or type-preserving parent.
+positional_expression_parent_type :: proc(
+    index: ^Positional_Index, node: ^ast.Node, depth: int) -> Positional_Type {
+    if node == nil || depth <= 0 {
+        return {}
+    }
+    parent := index.parents[node]
+    if parent == nil {
+        return {}
+    }
+    operator, handled := positional_operator_parent_type(
+        index, parent, node, depth)
+    if handled {
+        return operator
+    }
+    return positional_terminal_parent_type(index, parent, node, depth)
+}
+
 // Resolve one direct literal parent context after transparent wrappers are removed.
 positional_parent_literal_type :: proc(
     index: ^Positional_Index, literal: ^ast.Comp_Lit, depth: int) -> Positional_Type {
@@ -2792,28 +3499,7 @@ positional_parent_literal_type :: proc(
     if parent == nil {
         return {}
     }
-    #partial switch item in parent.derived {
-    case ^ast.Value_Decl:
-        return positional_with_proof(
-            positional_declared_literal_type(index, item, node, depth), .Declared_Type)
-    case ^ast.Comp_Lit:
-        base := positional_literal_type(index, item, depth-1)
-        return positional_with_proof(
-            positional_array_type(index, base, depth-1), .Nested_Element)
-    case ^ast.Call_Expr:
-        return positional_call_type(index, item, node, depth-1)
-    case ^ast.Field_Value:
-        call_type := positional_named_call_type(index, item, node, depth)
-        if call_type.kind != .Unknown {
-            return call_type
-        }
-        return positional_named_field_type(index, item, node, depth)
-    case ^ast.Return_Stmt:
-        return positional_return_type(index, item, node, depth)
-    case ^ast.Assign_Stmt:
-        return positional_assignment_type(index, item, node, depth)
-    }
-    return {}
+    return positional_expression_parent_type(index, node, depth)
 }
 
 // Infer direct typed values, call parameters, returns, and nested array elements.
@@ -2898,6 +3584,10 @@ collect_positional_initializer :: proc(
     }
     resolved := positional_literal_type(data.positional_index, literal, 32)
     if resolved.kind == .Unknown {
+        append(data.unresolved_initializers, Unresolved_Initializer{
+            line = literal.open.line,
+            column = literal.open.column,
+        })
         data.positional_counts.unresolved += 1
         return
     }

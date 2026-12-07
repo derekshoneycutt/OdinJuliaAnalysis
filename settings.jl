@@ -305,8 +305,8 @@ AnalysisSettings(
                 allocator_source="allocator",
                 certainty=:definite,
                 response=Ignore,
-                minimum_matches=7,
-                maximum_matches=7),
+                minimum_matches=8,
+                maximum_matches=8),
             ReviewedAllocationPolicy(
                 "initializer-value-binding-storage",
                 "odin_engine/positional_initializers.odin",
@@ -637,7 +637,17 @@ AnalysisSettings(
                 certainty=:definite,
                 response=Ignore,
                 minimum_matches=8,
-                maximum_matches=8),
+                maximum_matches=9),
+            ReviewedAllocationPolicy(
+                "analysis-unresolved-initializer-growth",
+                "odin_engine/positional_initializers.odin",
+                "collect_positional_initializer",
+                :dynamic_growth,
+                "The analysis arena owns unresolved initializer locations.";
+                operation="append",
+                target="data.unresolved_initializers",
+                certainty=:potential,
+                response=Ignore),
             ReviewedAllocationPolicy(
                 "flat-switch-outside-line-growth",
                 "odin_engine/flat_switch.odin",

@@ -196,7 +196,8 @@ function positional_initializer_totals(files)
         sum(item.return_result for item in counts),
         sum(item.nested_element for item in counts),
         sum(item.named_field for item in counts),
-        sum(item.assignment_target for item in counts))
+        sum(item.assignment_target for item in counts),
+        OdinUnresolvedInitializer[])
 end
 
 """Disclose HLSL source sizes without implying compiler or structural validation."""

@@ -49,6 +49,7 @@ function write_markdown_positional_initializers(io, report)
     println(io, "| Confirmed non-struct | $(counts.non_structs) |")
     println(io, "| Unresolved (not findings) | $(counts.unresolved) |")
     write_markdown_positional_proof_paths(io, counts)
+    write_markdown_unresolved_initializers(io, report)
     evidence = report.initializer_register
     if evidence !== nothing
         println(io, "\n| Initializer register measure | Value |")
@@ -68,6 +69,29 @@ function write_markdown_positional_initializers(io, report)
     println(io, "\nCross-file, confirmed-only classification.")
     println(io, "Empty and fully named literals are excluded.")
     println(io, "Unresolved candidates never affect exit status.")
+end
+
+"""List unresolved positional literals as repository links, never as findings."""
+function write_markdown_unresolved_initializers(io, report)
+    sites = [
+        OdinUnresolvedInitializerSite(file.path, item.line, item.column)
+        for file in report.files
+        if file.positional_initializers !== nothing
+        for item in file.positional_initializers.unresolved_initializers
+    ]
+    isempty(sites) && return
+    sort!(sites; lt=(left, right) ->
+        left.path == right.path ?
+            left.line == right.line ? left.column < right.column :
+                left.line < right.line :
+            left.path < right.path)
+    println(io, "\n### Unresolved Initializer Sites\n")
+    println(io, "| File:line:column |")
+    println(io, "| --- |")
+    for item in sites
+        label = "$(markdown_cell(item.path)):$(item.line):$(item.column)"
+        println(io, "| [$(label)](../../$(item.path)#L$(item.line)) |")
+    end
 end
 
 """Write each exclusive confirmed-struct initializer proof path."""

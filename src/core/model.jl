@@ -344,6 +344,11 @@ function FunctionAnalysis(
         (length(remaining) == 15 ? (executable_lines, false, 0) : (false, 0))...)
 end
 
+struct OdinUnresolvedInitializer
+    line::Int
+    column::Int
+end
+
 struct OdinPositionalCounts
     structs::Int
     non_structs::Int
@@ -355,11 +360,20 @@ struct OdinPositionalCounts
     nested_element::Int
     named_field::Int
     assignment_target::Int
+    unresolved_initializers::Vector{OdinUnresolvedInitializer}
 end
 
 """Preserve aggregate evidence from analyzers predating proof-path counts."""
 OdinPositionalCounts(structs, non_structs, unresolved) =
-    OdinPositionalCounts(structs, non_structs, unresolved, 0, 0, 0, 0, 0, 0, 0)
+    OdinPositionalCounts(
+        structs, non_structs, unresolved, 0, 0, 0, 0, 0, 0, 0,
+        OdinUnresolvedInitializer[])
+
+struct OdinUnresolvedInitializerSite
+    path::String
+    line::Int
+    column::Int
+end
 
 struct OdinInitializerRegisterEvidence
     limit::Int

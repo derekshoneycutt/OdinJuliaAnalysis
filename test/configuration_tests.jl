@@ -426,6 +426,7 @@ end
         "analysis-parenthesis-frame-storage",
         "analysis-parenthesis-frame-growth",
         "analysis-file-inventory-storage",
+        "analysis-unresolved-initializer-growth",
         "flat-switch-outside-line-growth",
         "flat-switch-outside-line-storage",
         "analysis-separator-growth",

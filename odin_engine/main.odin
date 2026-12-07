@@ -10,8 +10,8 @@ import "core:odin/tokenizer"
 import "core:os"
 import "core:strings"
 
-SCHEMA_VERSION :: "3.20.0"
-ENGINE_VERSION :: "0.25.0"
+SCHEMA_VERSION :: "3.21.0"
+ENGINE_VERSION :: "0.26.0"
 CLOSING_PAREN_MESSAGE :: "Closing `)` must share the final argument or parameter line."
 
 Finding :: struct {
@@ -138,6 +138,11 @@ Interop_Signature :: struct {
     column: int,
 }
 
+Unresolved_Initializer :: struct {
+    line: int,
+    column: int,
+}
+
 File_Summary :: struct {
     path: string,
     parsed: bool,
@@ -145,6 +150,7 @@ File_Summary :: struct {
     syntax_warnings: int,
     struct_count: int,
     positional_initializers: Positional_Counts,
+    unresolved_initializers: [dynamic]Unresolved_Initializer,
     findings: [dynamic]Finding,
     separators: [dynamic]Separator_Evidence,
     initializers: [dynamic]Initializer_Evidence,
@@ -201,6 +207,7 @@ Analysis_Visitor_Data :: struct {
     allocator: runtime.Allocator,
     positional_index: ^Positional_Index,
     positional_counts: ^Positional_Counts,
+    unresolved_initializers: ^[dynamic]Unresolved_Initializer,
 }
 
 // Measure horizontal whitespace bytes between adjacent tokens.
@@ -2125,6 +2132,13 @@ visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visito
     return visitor
 }
 
+// Finalize context allocator evidence only for production Odin sources.
+finish_analysis_context_allocators :: proc(data: ^Analysis_Visitor_Data) {
+    if !is_test_source(data.path) {
+        finish_context_allocator_aliases(data)
+    }
+}
+
 // Walk a parsed file to collect documentation and allocation findings.
 check_allocations :: proc(
     file: ^ast.File, summary: ^File_Summary,
@@ -2152,6 +2166,7 @@ check_allocations :: proc(
         allocator = allocator,
         positional_index = positional_index,
         positional_counts = &summary.positional_initializers,
+        unresolved_initializers = &summary.unresolved_initializers,
     }
     data.separator_seen = make([]bool, len(data.tokens), allocator)
     visitor: ast.Visitor = {
@@ -2159,9 +2174,7 @@ check_allocations :: proc(
         data = rawptr(&data),
     }
     ast.walk(&visitor, file)
-    if !is_test_source(data.path) {
-        finish_context_allocator_aliases(&data)
-    }
+    finish_analysis_context_allocators(&data)
 }
 
 // Exclude test sources from production context-allocator policy findings.
@@ -2250,6 +2263,8 @@ analyze_file :: proc(
         findings = make([dynamic]Finding, 0, allocator),
         separators = make([dynamic]Separator_Evidence, 0, allocator),
         initializers = make([dynamic]Initializer_Evidence, 0, allocator),
+        unresolved_initializers = make(
+            [dynamic]Unresolved_Initializer, 0, allocator),
         procedures = make([dynamic]Procedure_Metric, 0, allocator),
         symbols = make([dynamic]Declaration_Symbol, 0, allocator),
         imports = make([dynamic]Import_Edge, 0, allocator),
@@ -2278,23 +2293,35 @@ analyze_file :: proc(
     return summary
 }
 
+// Register one declaration file or terminate with the prepass failure.
+prepare_initializer_register_file :: proc(
+    register: ^Initializer_Register, path: string,
+    scratch: ^vmem.Arena, allocator: runtime.Allocator) {
+    if !initializer_register_prepass_file(register, path, allocator) {
+        if register.exhausted {
+            fmt.eprintf(
+                "Odin initializer declaration register exhausted its %d-byte limit while processing %s.\n",
+                register.limit, path)
+        } else {
+            fmt.eprintf(
+                "Odin initializer declaration prepass failed for %s.\n", path)
+        }
+        os.exit(2)
+    }
+    vmem.arena_free_all(scratch)
+}
+
 // Build the run-owned declaration register before emitting any response.
 prepare_initializer_register :: proc(
-    register: ^Initializer_Register, files: []string,
+    register: ^Initializer_Register, declarations, files: []string,
     scratch: ^vmem.Arena, allocator: runtime.Allocator) {
+    for path in declarations {
+        prepare_initializer_register_file(
+            register, path, scratch, allocator)
+    }
     for path in files {
-        if !initializer_register_prepass_file(register, path, allocator) {
-            if register.exhausted {
-                fmt.eprintf(
-                    "Odin initializer declaration register exhausted its %d-byte limit while processing %s.\n",
-                    register.limit, path)
-            } else {
-                fmt.eprintf(
-                    "Odin initializer declaration prepass failed for %s.\n", path)
-            }
-            os.exit(2)
-        }
-        vmem.arena_free_all(scratch)
+        prepare_initializer_register_file(
+            register, path, scratch, allocator)
     }
     initializer_register_link_imports(register)
 }
@@ -2352,8 +2379,14 @@ main :: proc() {
     register: Initializer_Register
     initializer_register_init(
         &register, &register_arena, register_allocator, register_limit)
+    declaration_paths := os.get_env(
+        "ODIN_ENGINE_DECLARATIONS", context.temp_allocator)
+    declarations: []string
+    if declaration_paths != "" {
+        declarations = strings.split(declaration_paths, "\n", context.temp_allocator)
+    }
     prepare_initializer_register(
-        &register, os.args[1:], &analysis_arena, analysis_allocator)
+        &register, declarations, os.args[1:], &analysis_arena, analysis_allocator)
     emit_analysis_files(os.args[1:], &analysis_arena, analysis_allocator, &register)
 }
 

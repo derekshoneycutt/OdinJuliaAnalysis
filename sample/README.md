@@ -105,8 +105,7 @@ exit semantics.
 ## Using an External Checkout
 
 SQLite runtime validation is deliberately disabled in this generic sample.
-The sample has no dependency on Euclid's provider, runner or first-party case
-manifest. Consumers adding `.sql` sources receive standalone structural checks
+Consumers adding `.sql` sources receive standalone structural checks
 and source statistics; native validation and required coverage require an
 explicitly configured compatible runner and typed `SQLiteValidationSettings`.
 

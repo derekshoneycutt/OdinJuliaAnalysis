@@ -19,6 +19,7 @@ using ..OdinJuliaAnalysis: ImportBinding
 using ..OdinJuliaAnalysis: InteropSignature
 using ..OdinJuliaAnalysis: OdinPositionalCounts
 using ..OdinJuliaAnalysis: OdinInitializerRegisterEvidence
+using ..OdinJuliaAnalysis: OdinUnresolvedInitializer
 using ..OdinJuliaAnalysis: ReferenceRecord
 using ..OdinJuliaAnalysis: configured_diagnostic
 using ..OdinJuliaAnalysis: configured_initializer_diagnostic
@@ -36,7 +37,7 @@ const ANALYSIS_ROOT = normpath(joinpath(@__DIR__, "..", ".."))
 const ENGINE_SOURCE = joinpath(ANALYSIS_ROOT, "odin_engine")
 const ENGINE_BUILD = joinpath(
     ANALYSIS_ROOT, ".build", Sys.iswindows() ? "odin-engine.exe" : "odin-engine")
-const SCHEMA_VERSION = "3.20.0"
+const SCHEMA_VERSION = "3.21.0"
 const POSITIONAL_STRUCT_RULE = "ODIN-STRUCT-INITIALIZER-NAMED-FIELDS"
 
 const OdinFinding = @NamedTuple begin
@@ -179,6 +180,10 @@ const OdinFileSummary = @NamedTuple begin
         named_field::Int,
         assignment_target::Int,
     }
+    unresolved_initializers::Vector{@NamedTuple{
+        line::Int,
+        column::Int,
+    }}
     findings::Vector{OdinFinding}
     separators::Vector{OdinSeparatorEvidence}
     initializers::Vector{OdinInitializer}
@@ -256,13 +261,44 @@ end
 """Run the native parser for the requested Odin source files."""
 function analyze_files(files)
     ensure_engine()
-    command = Cmd(vcat([ENGINE_BUILD], files))
+    declaration_files = stock_collection_declarations(files)
+    environment = Dict{String, String}()
+    if !isempty(declaration_files)
+        odin_root = readchomp(`odin root`)
+        push!(environment,
+            "ODIN_ENGINE_ODIN_ROOT" => odin_root,
+            "ODIN_ENGINE_DECLARATIONS" => join(declaration_files, '\n'))
+    end
+    command = addenv(Cmd(vcat([ENGINE_BUILD], files)), environment)
     response = decode_odin_engine_value(
         OdinEngineResponse, JSON.parse(read(command, String)))
     response.schema_version == SCHEMA_VERSION || error(
         "Odin engine schema mismatch: expected $SCHEMA_VERSION, " *
         "received $(response.schema_version)")
     return response
+end
+
+"""Return bounded stock collection sources needed by analyzed imports."""
+function stock_collection_declarations(files)
+    packages = Set{String}()
+    for path in files
+        isfile(path) || continue
+        source = read(path, String)
+        occursin(r"""["]vendor:sdl3["]""", source) &&
+            push!(packages, "vendor/sdl3")
+        occursin(r"""["]core:simd["]""", source) &&
+            push!(packages, "core/simd")
+    end
+    isempty(packages) && return String[]
+    odin_root = readchomp(`odin root`)
+    declarations = String[]
+    for package in sort!(collect(packages))
+        directory = joinpath(odin_root, package)
+        append!(declarations, filter(
+            path -> endswith(path, ".odin") && isfile(path),
+            readdir(directory; join=true)))
+    end
+    return sort!(declarations)
 end
 
 """Decode one JSON.jl value into the native Odin engine response schema."""
@@ -302,7 +338,10 @@ function append_file_summary!(analysis, root, summary, configuration)
         counts.structs, counts.non_structs, counts.unresolved,
         counts.explicit_type, counts.declared_type,
         counts.direct_call, counts.return_result, counts.nested_element,
-        counts.named_field, counts.assignment_target)
+        counts.named_field, counts.assignment_target,
+        OdinUnresolvedInitializer[
+            OdinUnresolvedInitializer(Int(item.line), Int(item.column))
+            for item in summary.unresolved_initializers])
     append_summary_analysis!(
         analysis.diagnostics,
         analysis.resource_events,

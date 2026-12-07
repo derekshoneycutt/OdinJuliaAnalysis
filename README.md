@@ -1263,8 +1263,7 @@ without a runner is a configuration error.
 
 The analyzer invokes only the configured executable; it never discovers/builds a
 consumer's runner or loads SQLite itself. Without
-a runner, runtime validation is not applicable. The analyzer has no Euclid imports,
-provider selection, build hooks or host-SQLite fallback.
+a runner, runtime validation is not applicable.
 
 ### SQLite Runner Protocol Version 1
 
@@ -1362,7 +1361,7 @@ statement and connection cleanup explicitly.
 An explicit native capability/provider failure is a completed protocol response
 but incomplete runtime analysis; its copied provider and failure details are retained.
 
-Generic analyzer tests use protocol fixtures and require no SQLite or Euclid.
+Generic analyzer tests use protocol fixtures and require no SQLite.
 Consumer integration tests must independently prove their native runner implements
 this contract against the provider that consumer actually ships.
 Human reports retain native failure phases/codes/byte offsets, case cleanup and
