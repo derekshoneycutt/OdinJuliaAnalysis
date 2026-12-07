@@ -340,9 +340,29 @@ AnalysisSettings(
             ReviewedAllocationPolicy(
                 "initializer-range-binding-growth",
                 "odin_engine/positional_initializers.odin",
-                "visit_positional_index",
+                "positional_index_range",
                 :dynamic_growth,
                 "Range bindings are file-scratch shadow evidence for one indexed file.";
+                operation="append",
+                target="index.value_bindings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-unroll-binding-growth",
+                "odin_engine/positional_initializers.odin",
+                "positional_index_unroll_range",
+                :dynamic_growth,
+                "Unrolled range bindings use the same file-scratch index and lifetime.";
+                operation="append",
+                target="index.value_bindings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "initializer-using-binding-growth",
+                "odin_engine/positional_initializers.odin",
+                "positional_index_using",
+                :dynamic_growth,
+                "Using statements add conservative file-scratch qualifier blockers.";
                 operation="append",
                 target="index.value_bindings",
                 certainty=:potential,

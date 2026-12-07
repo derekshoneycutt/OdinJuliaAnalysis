@@ -57,7 +57,7 @@ end
             counts.nested_element, counts.named_field,
             counts.assignment_target)) == counts.structs
         register = result.initializer_register
-        @test register.limit == 8 * 1024 * 1024
+        @test register.limit == 12 * 1024 * 1024
         @test 0 < register.high_water <= register.limit
         @test register.declaration_count > 0
         @test register.parameter_count >= 0
@@ -436,9 +436,9 @@ end
         result = OdinJuliaAnalysis.OdinEngine.analyze(
             root, [source, declaration])
         counts = result.positional_initializers["caller/assignments.odin"]
-        @test (counts.structs, counts.non_structs, counts.unresolved) == (10, 3, 3)
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (11, 3, 2)
         @test (counts.assignment_target, counts.named_field,
-            counts.nested_element) == (7, 3, 0)
+            counts.nested_element) == (8, 3, 0)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
             counts.nested_element, counts.named_field,
@@ -446,7 +446,7 @@ end
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test sort([item.line for item in findings]) ==
-            [6, 7, 8, 12, 12, 14, 16, 17, 17, 23]
+            [6, 7, 8, 10, 12, 12, 14, 16, 17, 17, 23]
         @test all(item -> item.allocation_target == "model" &&
             item.subject == "Point", findings)
         base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
@@ -519,8 +519,8 @@ end
         result = OdinJuliaAnalysis.OdinEngine.analyze(
             root, [source, declaration])
         counts = result.positional_initializers["caller/obvious_roots.odin"]
-        @test (counts.structs, counts.non_structs, counts.unresolved) == (6, 2, 4)
-        @test (counts.assignment_target, counts.named_field) == (4, 2)
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (7, 2, 3)
+        @test (counts.assignment_target, counts.named_field) == (5, 2)
         @test sum((counts.explicit_type, counts.declared_type,
             counts.direct_call, counts.return_result,
             counts.nested_element, counts.named_field,
@@ -528,7 +528,7 @@ end
         findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
             result.diagnostics)
         @test sort([item.line for item in findings]) ==
-            [6, 7, 9, 10, 14, 18]
+            [6, 7, 9, 10, 14, 16, 18]
         @test all(item -> item.allocation_target == "model", findings)
         @test all(item -> item.subject == "Point", findings)
         reviewed = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
@@ -556,7 +556,62 @@ end
             item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
                 endswith(item.path, "obvious_roots.odin"),
             shadowed_new.diagnostics)
-        @test sort([item.line for item in shadowed_findings]) == [14, 18]
+        @test sort([item.line for item in shadowed_findings]) == [14, 16, 18]
+    end
+end
+
+@testset "Inferred address-of paths preserve exact pointee types" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        declaration = joinpath(model, "model.odin")
+        source = joinpath(caller, "addressed.odin")
+        write(declaration, """
+        package model
+        Point :: struct {x, y: int}
+        Item :: struct {
+            point: Point,
+            values: [2]int,
+        }
+        Root :: struct {
+            items: [2]Item,
+            output: ^Root,
+        }
+        """)
+        write(source, """
+        package caller
+        import model "../model"
+        assign :: proc(root: ^model.Root, index: int, points: map[int]^model.Point) {
+            item := &root.items[index]
+            point := &item.point
+            copied := point
+            point^ = {1, 2}
+            copied^ = {3, 4}
+            item.point = {5, 6}
+            values := &item.values
+            values^ = {7, 8}
+            direct := &root.items[index].point
+            direct^ = {9, 10}
+            nested := &root.output.items[index].point
+            nested^ = {11, 12}
+            {
+                point := points[index]
+                point^ = {13, 14}
+            }
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration])
+        counts = result.positional_initializers["caller/addressed.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (5, 1, 1)
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test [item.line for item in findings] == [7, 8, 9, 13, 15]
+        @test all(item -> item.subject == "Point" &&
+            item.allocation_target == "model", findings)
     end
 end
 
@@ -587,6 +642,84 @@ end
         @test summaries[1] == summaries[3]
         @test summaries[2].positional_initializers.unresolved == 1
         @test summaries[2].positional_initializers.structs == 0
+    end
+end
+
+@testset "Qualified initializer lookups use lexical scopes" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        declaration = joinpath(model, "model.odin")
+        source = joinpath(caller, "main.odin")
+        shadow_source = joinpath(caller, "shadow.odin")
+        write(declaration, """
+        package model
+        Point :: struct {x, y: int}
+        Coordinates :: [2]int
+        take_point :: proc(value: Point) {}
+        take_coordinates :: proc(value: Coordinates) {}
+        """)
+        write(source, """
+        package caller
+        import shape "../model"
+        Callback_Service :: struct {
+            take: proc(value: shape.Coordinates),
+        }
+        sibling :: proc() {
+            shape := 1
+            _ = shape
+        }
+        block_scope :: proc() {
+            {
+                shape := 2
+                _ = shape
+            }
+            point: shape.Point = {1, 2}
+            coordinates: shape.Coordinates = {3, 4}
+            explicit := shape.Point{5, 6}
+            shape.take_point({7, 8})
+            shape.take_coordinates({9, 10})
+        }
+        callback :: proc(shape: Callback_Service) {
+            shape.take({11, 12})
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(root, [source, declaration])
+        counts = result.positional_initializers["caller/main.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (3, 3, 0)
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+            endswith(item.path, "main.odin"), result.diagnostics)
+        @test [item.line for item in findings] == [15, 17, 18]
+        @test all(item -> item.subject == "Point" &&
+            item.allocation_target == "model", findings)
+        write(shadow_source, """
+        package caller
+        import shape "../model"
+        parameter :: proc(shape: typeid) {
+            point: shape.Point = {1, 2}
+        }
+        result :: proc() -> (shape: typeid) {
+            point: shape.Point = {3, 4}
+        }
+        range_shadow :: proc() {
+            for shape in 0..<1 {
+                point: shape.Point = {5, 6}
+            }
+        }
+        local :: proc() {
+            shape: rawptr
+            shape.take({7, 8})
+        }
+        """)
+        shadow_result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, shadow_source, declaration])
+        shadow_counts =
+            shadow_result.positional_initializers["caller/shadow.odin"]
+        @test (shadow_counts.structs, shadow_counts.non_structs,
+            shadow_counts.unresolved) == (0, 0, 4)
     end
 end
 
@@ -698,6 +831,92 @@ end
         result = OdinJuliaAnalysis.OdinEngine.analyze(root, [path])
         counts = result.positional_initializers["calls.odin"]
         @test (counts.structs, counts.non_structs, counts.unresolved) == (0, 0, 9)
+    end
+end
+
+@testset "Generic call sibling type proofs" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        api = joinpath(root, "api")
+        caller = joinpath(root, "caller")
+        foreach(mkpath, (model, api, caller))
+        types = joinpath(model, "types.odin")
+        declarations = joinpath(api, "api.odin")
+        source = joinpath(caller, "main.odin")
+        write(types, """
+        package model
+        Point :: struct {x, y: int}
+        """)
+        write(declarations, """
+        package api
+        import geometry "../model"
+        compare :: proc(value, expected: \$T) {}
+        make_point :: proc() -> geometry.Point {
+            return {
+                x = 1,
+                y = 2,
+            }
+        }
+        make_vector :: proc() -> [2]int {
+            return {1, 2}
+        }
+        generic_point :: proc(value: \$T) -> geometry.Point {
+            return {
+                x = 1,
+                y = 2,
+            }
+        }
+        constrained :: proc(value, expected: \$T) where T != rawptr {}
+        """)
+        write(source, """
+        package caller
+        import checks "core:testing"
+        import helpers "../api"
+        import data "../model"
+        Point_Alias :: data.Point
+        example :: proc(t: ^checks.T) {
+            point: Point_Alias
+            vector: [2]int
+            helpers.compare(point, {1, 2})
+            helpers.compare(expected = {3, 4}, value = point)
+            helpers.compare(vector, {5, 6})
+            checks.expect_value(t, point, {7, 8})
+            checks.expect_value(t, value = vector, expected = {9, 10})
+            checks.expect_value(t, helpers.make_point(), {11, 12})
+            checks.expect_value(t, helpers.make_vector(), {13, 14})
+            checks.expect_value(t, helpers.generic_point(1), {17, 18})
+            local :: proc(value, expected: \$T) {}
+            local(point, {19, 20})
+            local(vector, {21, 22})
+            helpers.constrained(point, {23, 24})
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declarations, types])
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+            endswith(item.path, "main.odin"), result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [9, 10, 12, 14, 18]
+        @test all(item -> item.subject == "Point" &&
+            item.allocation_target == "model", findings)
+        counts = result.positional_initializers["caller/main.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (5, 4, 2)
+        @test counts.direct_call == 5
+        base = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "generic-model-point", "model", "Point", Ignore,
+            "The generic fixture reviews the canonical model point.")
+        reviewed = with_initializer_policies(base, [policy])
+        suppressed = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declarations, types], reviewed)
+        ignored = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            suppressed.diagnostics)
+        @test length(ignored) == 5
+        @test all(item -> item.response == Ignore &&
+            item.reviewed_policy_id == policy.id, ignored)
     end
 end
 
@@ -939,6 +1158,87 @@ end
             result.diagnostics)
         @test [(item.path, item.line) for item in findings] ==
             [("conditional_test.odin", 4)]
+    end
+end
+
+@testset "Test files use same-package test declarations" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        model_source = joinpath(model, "model.odin")
+        alias_source = joinpath(caller, "aliases_test.odin")
+        test_source = joinpath(caller, "usage_test.odin")
+        production = joinpath(caller, "production.odin")
+        write(model_source, """
+        package model
+        Point :: struct {x, y: int}
+        Coordinates :: [2]int
+        """)
+        write(alias_source, """
+        #+test
+        package caller
+        import shape "../model"
+        Producer :: shape.Point
+        Coordinates :: shape.Coordinates
+        """)
+        write(test_source, """
+        #+test
+        package caller
+        import "core:testing"
+        accept_point :: proc(value: Producer) {}
+        accept_coordinates :: proc(value: Coordinates) {}
+        @(test)
+        test_declarations :: proc(t: ^testing.T) {}
+        use :: proc() {
+            point: Producer = {1, 2}
+            coordinates: Coordinates = {3, 4}
+            accept_point({5, 6})
+            accept_coordinates({7, 8})
+        }
+        """)
+        write(production, """
+        package caller
+        production :: proc() {
+            point: Producer = {9, 10}
+        }
+        """)
+        @test success(`odin test $caller`)
+        production_result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [production, alias_source, test_source, model_source])
+        production_counts =
+            production_result.positional_initializers["caller/production.odin"]
+        @test (production_counts.structs, production_counts.unresolved) == (0, 1)
+        test_counts =
+            production_result.positional_initializers["caller/usage_test.odin"]
+        @test (test_counts.structs, test_counts.non_structs,
+            test_counts.unresolved) == (2, 2, 0)
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            production_result.diagnostics)
+        @test [(item.path, item.line) for item in findings] ==
+            [("caller/usage_test.odin", 9), ("caller/usage_test.odin", 11)]
+        @test all(item -> item.subject == "Point" &&
+            item.allocation_target == "model", findings)
+        conditional = joinpath(caller, "conditional_test.odin")
+        write(conditional, """
+        #+test
+        package caller
+        when ODIN_OS == .Unknown {
+            Other :: struct {x, y: int}
+        }
+        """)
+        unknown = joinpath(caller, "unknown_test.odin")
+        write(unknown, """
+        #+test
+        package caller
+        use_other :: proc() { value: Other = {1, 2} }
+        """)
+        conditional_result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [conditional, unknown, model_source])
+        unknown_counts =
+            conditional_result.positional_initializers["caller/unknown_test.odin"]
+        @test (unknown_counts.structs, unknown_counts.unresolved) == (0, 1)
     end
 end
 

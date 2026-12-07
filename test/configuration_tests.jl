@@ -398,6 +398,8 @@ end
         "initializer-value-binding-growth",
         "initializer-parameter-binding-growth",
         "initializer-range-binding-growth",
+        "initializer-unroll-binding-growth",
+        "initializer-using-binding-growth",
         "initializer-register-file-growth",
         "initializer-register-import-growth",
         "initializer-register-chunk-storage",
