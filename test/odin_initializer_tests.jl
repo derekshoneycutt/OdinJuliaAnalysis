@@ -465,6 +465,101 @@ end
     end
 end
 
+@testset "Obvious assignment roots and implicit pointer selection" begin
+    mktempdir() do root
+        model = joinpath(root, "model")
+        caller = joinpath(root, "caller")
+        mkpath(model)
+        mkpath(caller)
+        declaration = joinpath(model, "model.odin")
+        source = joinpath(caller, "obvious_roots.odin")
+        write(declaration, """
+        package model
+        Point :: struct {x, y: int}
+        Item :: struct {point: Point, values: [2]int}
+        Root :: struct {
+            point: Point,
+            items: [2]Item,
+            pointer: ^Point,
+        }
+        """)
+        write(source, """
+        package caller
+        import model "../model"
+        arbitrary :: proc() -> model.Root { return {} }
+        assign :: proc(input: ^model.Root, index: int) {
+            fresh := new(model.Root)
+            fresh.point = {1, 2}
+            fresh.items[index].point = {3, 4}
+            fresh^ = {
+                point = {5, 6},
+                items = {{point = {7, 8}}, {}},
+            }
+            copy := input
+            alias := copy
+            alias.point = {9, 10}
+            alias.items[index].values = {11, 12}
+            alias.pointer^ = {15, 16}
+            copy = new(model.Root)
+            copy.point = {17, 18}
+            derived := arbitrary()
+            derived.point = {19, 20}
+            {
+                copy := arbitrary()
+                copy.point = {21, 22}
+            }
+        }
+        shadowed :: proc() {
+            new :: proc(value: typeid) -> ^model.Root { return nil }
+            copied := new(model.Root)
+            copied.point = {23, 24}
+        }
+        """)
+        @test success(`odin check $caller -no-entry-point`)
+        result = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration])
+        counts = result.positional_initializers["caller/obvious_roots.odin"]
+        @test (counts.structs, counts.non_structs, counts.unresolved) == (6, 2, 4)
+        @test (counts.assignment_target, counts.named_field) == (4, 2)
+        @test sum((counts.explicit_type, counts.declared_type,
+            counts.direct_call, counts.return_result,
+            counts.nested_element, counts.named_field,
+            counts.assignment_target)) == counts.structs
+        findings = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE,
+            result.diagnostics)
+        @test sort([item.line for item in findings]) ==
+            [6, 7, 9, 10, 14, 18]
+        @test all(item -> item.allocation_target == "model", findings)
+        @test all(item -> item.subject == "Point", findings)
+        reviewed = with_rules(OdinJuliaAnalysis.load_settings(), Dict(
+            POSITIONAL_STRUCT_RULE =>
+                RuleSetting(POSITIONAL_STRUCT_RULE, true, Fail)))
+        policy = ReviewedInitializerPolicy(
+            "obvious-root-point", "model", "Point", Report,
+            "The obvious-root fixture reviews the copied model point.")
+        configured = with_initializer_policies(reviewed, [policy])
+        suppressed = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration], configured)
+        assigned = filter(item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+            item.subject == "Point", suppressed.diagnostics)
+        @test all(item -> item.response == Report, assigned)
+        @test all(item -> item.reviewed_policy_id == policy.id, assigned)
+        package_shadow = joinpath(caller, "new_shadow.odin")
+        write(package_shadow, """
+        package caller
+        import model "../model"
+        new :: proc(value: typeid) -> ^model.Root { return nil }
+        """)
+        shadowed_new = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [source, declaration, package_shadow])
+        shadowed_findings = filter(
+            item -> item.rule_id == POSITIONAL_STRUCT_RULE &&
+                endswith(item.path, "obvious_roots.odin"),
+            shadowed_new.diagnostics)
+        @test sort([item.line for item in shadowed_findings]) == [14, 18]
+    end
+end
+
 @testset "Positional type lookup skips shadows and out-of-scope declarations" begin
     mktempdir() do root
         path = joinpath(root, "shadow_test.odin")

@@ -397,6 +397,7 @@ end
         "initializer-value-binding-storage",
         "initializer-value-binding-growth",
         "initializer-parameter-binding-growth",
+        "initializer-range-binding-growth",
         "initializer-register-file-growth",
         "initializer-register-import-growth",
         "initializer-register-chunk-storage",

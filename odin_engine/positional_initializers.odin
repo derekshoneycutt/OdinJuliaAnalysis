@@ -125,6 +125,7 @@ Positional_Type_Kind :: enum {
     Struct,
     Non_Struct,
     Array,
+    Pointer,
 }
 
 Positional_Type :: struct {
@@ -180,6 +181,7 @@ Positional_Value_Binding :: struct {
     scope: ^ast.Node,
     declaration: ^ast.Node,
     type: ^ast.Expr,
+    value: ^ast.Expr,
     parameter: bool,
 }
 
@@ -1115,19 +1117,19 @@ positional_index_declaration :: proc(
 
 // Retain only a locally provable type syntax for assignment root lookup.
 positional_declaration_value_type :: proc(
-    declaration: ^ast.Value_Decl) -> ^ast.Expr {
+    declaration: ^ast.Value_Decl) -> (^ast.Expr, ^ast.Expr) {
     if declaration.type != nil {
-        return declaration.type
+        return declaration.type, nil
     }
     if len(declaration.names) != 1 || len(declaration.values) != 1 {
-        return nil
+        return nil, nil
     }
-    literal, valid := ast.unparen_expr(
-        declaration.values[0]).derived.(^ast.Comp_Lit)
+    value := ast.unparen_expr(declaration.values[0])
+    literal, valid := value.derived.(^ast.Comp_Lit)
     if !valid {
-        return nil
+        return nil, value
     }
-    return literal.type
+    return literal.type, value if literal.type == nil else nil
 }
 
 // Index assignment roots without letting same-named sibling procedures collide.
@@ -1141,7 +1143,7 @@ positional_index_value_declaration :: proc(
     if _, file_scope := scope.derived.(^ast.File); file_scope {
         return
     }
-    value_type := positional_declaration_value_type(declaration)
+    value_type, value := positional_declaration_value_type(declaration)
     for name in declaration.names {
         identifier, valid := identifier_name(name)
         if !valid {
@@ -1152,6 +1154,7 @@ positional_index_value_declaration :: proc(
             scope = scope,
             declaration = cast(^ast.Node)declaration,
             type = value_type,
+            value = value,
         })
     }
 }
@@ -1212,6 +1215,16 @@ visit_positional_index :: proc(
     case ^ast.Range_Stmt:
         for name in item.vals {
             positional_bind_name(index, name, {})
+            identifier, valid := identifier_name(name)
+            scope := positional_declaration_scope(
+                index, cast(^ast.Node)item)
+            if valid && scope != nil {
+                append(&index.value_bindings, {
+                    name = identifier,
+                    scope = scope,
+                    declaration = cast(^ast.Node)item,
+                })
+            }
         }
     }
     return visitor
@@ -1414,6 +1427,30 @@ positional_selector_type :: proc(
         index.register, package_id, index.package_id, item.field.name, depth-1)
 }
 
+// Resolve aggregate type syntax without duplicating alias lookup logic.
+positional_aggregate_type :: proc(
+    expression: ^ast.Expr) -> Positional_Type {
+    #partial switch item in ast.unparen_expr(expression).derived {
+    case ^ast.Struct_Type:
+        return {
+            kind = .Struct,
+            expression = expression,
+        }
+    case ^ast.Array_Type, ^ast.Dynamic_Array_Type,
+         ^ast.Fixed_Capacity_Dynamic_Array_Type:
+        return {
+            kind = .Array,
+            expression = expression,
+        }
+    case ^ast.Pointer_Type:
+        return {
+            kind = .Pointer,
+            expression = item.elem,
+        }
+    }
+    return {}
+}
+
 // Resolve type syntax locally first, then consult only its exact package/import.
 positional_type :: proc(
     index: ^Positional_Index, expression: ^ast.Expr, depth: int) -> Positional_Type {
@@ -1428,20 +1465,12 @@ positional_type :: proc(
         return positional_selector_type(index, item, depth)
     case ^ast.Distinct_Type:
         return positional_type(index, item.type, depth-1)
-    case ^ast.Struct_Type:
-        return {
-            kind = .Struct,
-            expression = expression,
-        }
-    case ^ast.Array_Type, ^ast.Dynamic_Array_Type,
-         ^ast.Fixed_Capacity_Dynamic_Array_Type:
-        return {
-            kind = .Array,
-            expression = expression,
-        }
+    case ^ast.Struct_Type, ^ast.Array_Type, ^ast.Dynamic_Array_Type,
+         ^ast.Fixed_Capacity_Dynamic_Array_Type, ^ast.Pointer_Type:
+        return positional_aggregate_type(expression)
     case ^ast.Map_Type, ^ast.Matrix_Type, ^ast.Bit_Set_Type,
          ^ast.Enum_Type, ^ast.Union_Type, ^ast.Proc_Type,
-         ^ast.Pointer_Type, ^ast.Multi_Pointer_Type, ^ast.Typeid_Type:
+         ^ast.Multi_Pointer_Type, ^ast.Typeid_Type:
         return {
             kind = .Non_Struct,
             expression = expression,
@@ -1887,6 +1916,53 @@ positional_selected_value_binding :: proc(
     return valid ? best : -1, valid
 }
 
+// Require an unqualified `new` call to identify Odin's unshadowed predeclared builtin.
+positional_predeclared_new :: proc(
+    index: ^Positional_Index, call: ^ast.Call_Expr) -> bool {
+    callee, valid := ast.unparen_expr(call.expr).derived.(^ast.Ident)
+    if !valid || callee.name != "new" || len(call.args) == 0 {
+        return false
+    }
+    if _, shadowed := positional_selected_value_binding(index, callee);
+       shadowed {
+        return false
+    }
+    if index.register == nil ||
+       initializer_find_type(index.register, index.package_id, "new") >= 0 ||
+       initializer_has_using_import(index.register, index.file_id) {
+        return false
+    }
+    file := index.register.files[index.file_id]
+    for import_index in file.first_import..<file.first_import+file.import_count {
+        if index.register.imports[import_index].binding == "new" {
+            return false
+        }
+    }
+    return true
+}
+
+// Resolve only direct copies and the predeclared single-result `new(T, ...)` root.
+positional_value_expression_type :: proc(
+    index: ^Positional_Index, value: ^ast.Expr, depth: int) -> Positional_Type {
+    if value == nil || depth <= 0 {
+        return {}
+    }
+    expression := ast.unparen_expr(value)
+    #partial switch item in expression.derived {
+    case ^ast.Ident:
+        return positional_value_binding_type(index, item, depth-1)
+    case ^ast.Call_Expr:
+        if positional_predeclared_new(index, item) &&
+           len(item.args) > 0 {
+            return {
+                kind = .Pointer,
+                expression = ast.unparen_expr(item.args[0]),
+            }
+        }
+    }
+    return {}
+}
+
 // Resolve one nearest assignment root, treating unsupported nearer bindings as blockers.
 positional_value_binding_type :: proc(
     index: ^Positional_Index, identifier: ^ast.Ident, depth: int) -> Positional_Type {
@@ -1894,20 +1970,20 @@ positional_value_binding_type :: proc(
     if !valid {
         return {}
     }
-    return positional_type(index, index.value_bindings[best].type, depth-1)
+    binding := index.value_bindings[best]
+    if binding.type != nil {
+        return positional_type(index, binding.type, depth-1)
+    }
+    return positional_value_expression_type(index, binding.value, depth-1)
 }
 
-// Follow explicit pointer syntax available in the current file.
+// Follow one pointer whose pointee syntax is available in the current file.
 positional_pointer_type :: proc(
     index: ^Positional_Index, base: Positional_Type, depth: int) -> Positional_Type {
-    if base.expression == nil || depth <= 0 {
+    if base.kind != .Pointer || base.expression == nil || depth <= 0 {
         return {}
     }
-    #partial switch item in ast.unparen_expr(base.expression).derived {
-    case ^ast.Pointer_Type:
-        return positional_type(index, item.elem, depth-1)
-    }
-    return {}
+    return positional_type(index, base.expression, depth-1)
 }
 
 // Walk one assignment destination from root binding to exact terminal type.
@@ -1922,7 +1998,11 @@ positional_assignment_target_type :: proc(
         return positional_value_binding_type(index, item, depth)
     case ^ast.Selector_Expr:
         base := positional_assignment_target_type(index, item.expr, depth-1)
-        return positional_direct_field_type(index, base, item.field.name, depth-1)
+        owner := base
+        if owner.kind == .Pointer {
+            owner = positional_pointer_type(index, owner, depth-1)
+        }
+        return positional_direct_field_type(index, owner, item.field.name, depth-1)
     case ^ast.Index_Expr:
         base := positional_assignment_target_type(index, item.expr, depth-1)
         return positional_array_type(index, base, depth-1)

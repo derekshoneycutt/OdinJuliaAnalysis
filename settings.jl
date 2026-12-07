@@ -338,6 +338,16 @@ AnalysisSettings(
                 certainty=:potential,
                 response=Ignore),
             ReviewedAllocationPolicy(
+                "initializer-range-binding-growth",
+                "odin_engine/positional_initializers.odin",
+                "visit_positional_index",
+                :dynamic_growth,
+                "Range bindings are file-scratch shadow evidence for one indexed file.";
+                operation="append",
+                target="index.value_bindings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
                 "initializer-register-file-growth",
                 "odin_engine/positional_initializers.odin",
                 "initializer_register_file",
