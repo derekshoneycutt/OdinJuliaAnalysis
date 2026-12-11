@@ -494,17 +494,8 @@ function append_summary_analysis!(
     end
     for finding in summary.findings
         raw_diagnostic = backend_diagnostic(root, summary, finding, configuration)
-        allocation = startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-")
-        allocation && is_odin_allocation_test_path(raw_diagnostic.path) && continue
-        allocation && push!(resource_events, raw_diagnostic)
-        diagnostic = if allocation
-            configured_allocation_diagnostic(configuration, raw_diagnostic)
-        elseif raw_diagnostic.rule_id == POSITIONAL_STRUCT_RULE
-            configured_initializer_diagnostic(configuration, raw_diagnostic)
-        else
-            configured_diagnostic(configuration, raw_diagnostic)
-        end
-        diagnostic === nothing || push!(diagnostics, diagnostic)
+        append_backend_finding!(
+            diagnostics, resource_events, configuration, raw_diagnostic)
     end
     append!(diagnostics, naming_diagnostics(root, summary, configuration))
     append!(diagnostics, return_tuple_diagnostics(root, summary, configuration))
@@ -513,6 +504,22 @@ function append_summary_analysis!(
     append!(diagnostics, documentation_diagnostics(root, summary, configuration))
     append!(diagnostics, spacing_diagnostics(root, summary, configuration))
     append!(functions, backend_functions(root, summary))
+end
+
+"""Append one configured backend finding unless allocation tracking is exempt."""
+function append_backend_finding!(
+    diagnostics, resource_events, configuration, raw_diagnostic)
+    allocation = startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-")
+    allocation && is_odin_allocation_test_path(raw_diagnostic.path) && return
+    allocation && push!(resource_events, raw_diagnostic)
+    diagnostic = if allocation
+        configured_allocation_diagnostic(configuration, raw_diagnostic)
+    elseif raw_diagnostic.rule_id == POSITIONAL_STRUCT_RULE
+        configured_initializer_diagnostic(configuration, raw_diagnostic)
+    else
+        configured_diagnostic(configuration, raw_diagnostic)
+    end
+    diagnostic === nothing || push!(diagnostics, diagnostic)
 end
 
 """Apply configured policy to parser-confirmed separator spacing evidence."""
