@@ -328,7 +328,7 @@ Each actual branch is checked independently; ordinary `else if` chaining is
 allowed. Findings point to the opening brace or `do` token. Comments and
 strings are not statements. `when`, `switch`, `defer`, standalone blocks, and
 procedure literals are not independent targets, but covered statements nested
-inside them are checked. Test files have no exemption.
+inside them are checked. Test files have no exemption from these control-body checks.
 
 `ODIN-CASE-BODY-PLACEMENT` reports actual case body code sharing the physical
 line of the terminating colon in ordinary, type, and `#partial` switches,
@@ -870,19 +870,22 @@ run before `main`, so they participate in reachability without manual configurat
 
 `AllocationResponseOverride` changes one allocation category's response for filenames
 matching a regular expression. Patterns match the basename rather than the full repository
-path, and the first matching override in declaration order wins. For example, test code
-can make explicit context allocation visible in source without reporting it:
+path, and the first matching override in declaration order wins. Odin source paths whose
+names end in `_test.odin` are exempt from allocation tracking before overrides are
+applied; all other analysis remains active for those files. Overrides are useful for
+other naming conventions or project-specific severity changes:
 
 ```julia
 AllocationSettings(
   known_procedures,
   source_patterns,
-  [AllocationResponseOverride(r"_test\.odin$", :context, Ignore)],
+  [AllocationResponseOverride(r"_fixture\.odin$", :context, Report)],
   reviewed_policies)
 ```
 
 Reviewed allocation policies remain the final authority for exact sites and may replace a
-filename override's response.
+filename override's response. Policies targeting `*_test.odin` paths are not applicable
+because those allocations are not tracked.
 
 ### Reviewed Policies
 
@@ -1048,7 +1051,8 @@ ResourceLifetimeSettings(true, [
 
 The engine is `incomplete` when an allocation has no unique matching contract. This is
 intentional: summaries describe configured ownership evidence but do not yet claim
-path-sensitive release, transfer, or escape verification.
+path-sensitive release, transfer, or escape verification. Allocation-exempt
+`*_test.odin` files do not contribute lifetime events or affect this status.
 
 ## Security Boundary Paths
 

@@ -403,10 +403,10 @@ end
 
 @testset verbose=TEST_VERBOSE "allocation filename response overrides" begin
     configuration = OdinJuliaAnalysis.load_settings()
-    override = AllocationResponseOverride(r"_test\.odin$", :context, Ignore)
+    override = AllocationResponseOverride(r"_override\.odin$", :context, Ignore)
     configuration = with_allocation_response_overrides(configuration, [override])
     mktempdir() do root
-        test_path = joinpath(root, "allocation_test.odin")
+        test_path = joinpath(root, "allocation_override.odin")
         source_path = joinpath(root, "allocation.odin")
         fixture = """
             package fixture
@@ -431,6 +431,89 @@ end
             source_diagnostics)
         @test [item.response for item in test_allocations] == [Ignore, Warn]
         @test [item.response for item in source_allocations] == [Warn, Warn]
+    end
+end
+
+@testset verbose=TEST_VERBOSE "Odin test allocations are excluded from tracking" begin
+    configuration = OdinJuliaAnalysis.load_settings()
+    mktempdir() do root
+        fixture = """
+            package fixture
+
+            // Keep this declaration available to non-allocation analysis.
+            allocate :: proc() {
+                value := new(int)
+                _ = value
+            }
+            """
+        source_path = joinpath(root, "allocation.odin")
+        test_path = joinpath(root, "allocation_test.odin")
+        plural_path = joinpath(root, "allocation_tests.odin")
+        test_directory = joinpath(root, "test")
+        mkpath(test_directory)
+        directory_test_path = joinpath(test_directory, "allocation.odin")
+        for path in (source_path, test_path, plural_path, directory_test_path)
+            write(path, fixture)
+        end
+
+        policy = ReviewedAllocationPolicy(
+            "test-policy",
+            "allocation_test.odin",
+            "allocate",
+            :implicit,
+            "Test allocations are not tracked.";
+            operation="new",
+            target="int",
+            certainty=:definite,
+            response=Ignore)
+        configured = with_allocation_policies(configuration, [policy])
+        analysis = OdinJuliaAnalysis.OdinEngine.analyze(
+            root,
+            [source_path, test_path, plural_path, directory_test_path],
+            configured)
+
+        allocations = filter(
+            item -> startswith(item.rule_id, "ODIN-ALLOCATION-"),
+            analysis.diagnostics)
+        @test Set(item.path for item in allocations) == Set([
+            "allocation.odin",
+            "allocation_tests.odin",
+            "test/allocation.odin",
+        ])
+        @test Set(item.path for item in analysis.resource_events) == Set([
+            "allocation.odin",
+            "allocation_tests.odin",
+            "test/allocation.odin",
+        ])
+        @test length(analysis.functions) == 4
+        @test Set(item.path for item in analysis.functions) == Set([
+            "allocation.odin",
+            "allocation_test.odin",
+            "allocation_tests.odin",
+            "test/allocation.odin",
+        ])
+        @test !any(item -> item.rule_id == "ODIN-ALLOCATION-POLICY-DRIFT",
+            analysis.diagnostics)
+
+        report = OdinJuliaAnalysis.check_repository(root; configuration=configured)
+        allocation_rules = filter(
+            item -> startswith(item.rule_id, "ODIN-ALLOCATION-"),
+            report.rules)
+        @test all(item -> item.files_checked == 3, allocation_rules)
+        allocation_events = filter(
+            item -> startswith(item.rule_id, "ODIN-ALLOCATION-"),
+            vcat(report.diagnostics, report.ignored_diagnostics))
+        @test !any(item -> item.path == "allocation_test.odin", allocation_events)
+
+        markdown = IOBuffer()
+        OdinJuliaAnalysis.write_markdown_report(markdown, report)
+        allocation_section = split(
+            String(take!(markdown)), "## Allocation Ledger"; limit=2)[2]
+        allocation_section = split(
+            allocation_section, "## Resource Lifetime Summaries"; limit=2)[1]
+        @test !occursin("allocation_test.odin", allocation_section)
+        @test occursin("allocation_tests.odin", allocation_section)
+        @test occursin("test/allocation.odin", allocation_section)
     end
 end
 

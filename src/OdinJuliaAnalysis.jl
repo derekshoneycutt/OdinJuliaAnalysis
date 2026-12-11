@@ -620,7 +620,11 @@ function assemble_analysis_report(
     exit_code = analysis_exit_code(state.diagnostics, state.engines, configuration)
     rule_summaries = summarize_rule_runs(
         configuration, files_by_language, state.diagnostics,
-        ignored.counts, state.engines, state.call_roots)
+        ignored.counts, state.engines, state.call_roots;
+        odin_allocation_files=count(
+            path -> source_language(path) == "odin" &&
+                !is_odin_allocation_test_path(path),
+            files))
     report_state = merge(state, (;
         root, files, files_by_language, files_analysis, statistics,
         test_coverage_statistics=state.test_coverage_statistics[],
@@ -1069,14 +1073,16 @@ function summarize_rule_runs(
     diagnostics,
     ignored_counts,
     engines,
-    call_roots=CallRoot[])
+    call_roots=CallRoot[];
+    odin_allocation_files=files_by_language["odin"])
     engine_statuses = Dict(engine.name => engine.status for engine in engines)
     summaries = RuleRunSummary[]
     for rule_id in sort!(collect(keys(configuration.rules)))
         setting = configuration.rules[rule_id]
         definition = configuration.rule_registry[rule_id]
         files_checked = rule_files_checked(
-            rule_id, definition, configuration, files_by_language, call_roots)
+            rule_id, definition, configuration, files_by_language, call_roots;
+            odin_allocation_files)
         owner = get(configuration.extension_rule_owners, rule_id, nothing)
         status = rule_run_status(
             setting, definition, engine_statuses, files_checked, owner)
@@ -1094,10 +1100,12 @@ end
 
 """Return the number of files or configured targets applicable to one rule."""
 function rule_files_checked(
-    rule_id, definition, configuration, files_by_language, call_roots)
+    rule_id, definition, configuration, files_by_language, call_roots;
+    odin_allocation_files=files_by_language["odin"])
     rule_is_not_applicable(rule_id, configuration, call_roots) && return 0
     rule_id == "ODIN-BUILD-FAILED" && return length(configuration.odin_build.targets)
     startswith(rule_id, "JULIA-JET-") && return length(configuration.jet.entry_points)
+    startswith(rule_id, "ODIN-ALLOCATION-") && return odin_allocation_files
     return definition.language == "common" ?
         sum(values(files_by_language)) : files_by_language[definition.language]
 end

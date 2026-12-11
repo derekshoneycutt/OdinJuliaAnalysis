@@ -25,6 +25,7 @@ using ..OdinJuliaAnalysis: configured_diagnostic
 using ..OdinJuliaAnalysis: configured_initializer_diagnostic
 using ..OdinJuliaAnalysis: diagnostic_with_response
 using ..OdinJuliaAnalysis: executable_source_lines
+using ..OdinJuliaAnalysis: is_odin_allocation_test_path
 using ..OdinJuliaAnalysis: source_comment_lines
 using ..OdinJuliaAnalysis: load_settings
 using ..OdinJuliaAnalysis: valid_identifier_name
@@ -493,9 +494,10 @@ function append_summary_analysis!(
     end
     for finding in summary.findings
         raw_diagnostic = backend_diagnostic(root, summary, finding, configuration)
-        startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-") &&
-            push!(resource_events, raw_diagnostic)
-        diagnostic = if startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-")
+        allocation = startswith(raw_diagnostic.rule_id, "ODIN-ALLOCATION-")
+        allocation && is_odin_allocation_test_path(raw_diagnostic.path) && continue
+        allocation && push!(resource_events, raw_diagnostic)
+        diagnostic = if allocation
             configured_allocation_diagnostic(configuration, raw_diagnostic)
         elseif raw_diagnostic.rule_id == POSITIONAL_STRUCT_RULE
             configured_initializer_diagnostic(configuration, raw_diagnostic)
@@ -939,7 +941,8 @@ function apply_reviewed_allocation_policies!(
     configuration::EffectiveSettings)
     scanned_paths = Set(repository_path(path, root) for path in files)
     policies = filter(
-        policy -> policy.path in scanned_paths,
+        policy -> policy.path in scanned_paths &&
+            !is_odin_allocation_test_path(policy.path),
         configuration.allocations.reviewed_policies)
     isempty(policies) && return diagnostics
 

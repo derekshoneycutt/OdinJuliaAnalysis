@@ -379,17 +379,6 @@ end
     @test isempty(configuration.allocations.response_overrides)
     @test [policy.id
         for policy in configuration.allocations.reviewed_policies] == [
-        "flat-switch-test-arena",
-        "analysis-test-metrics-arena",
-        "analysis-test-compound-declaration-arena",
-        "analysis-test-initializer-arena",
-        "analysis-test-case-body-arena",
-        "analysis-test-control-body-arena",
-        "analysis-test-context-allocator-arena",
-        "analysis-test-array-type-alias-arena",
-        "analysis-test-allocation-arena",
-        "analysis-test-syntax-arena",
-        "analysis-test-separator-arena",
         "analysis-arena-backing",
         "initializer-register-arena",
         "initializer-register-reserve",
