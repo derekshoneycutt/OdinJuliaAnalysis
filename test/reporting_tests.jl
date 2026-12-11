@@ -442,6 +442,14 @@ end
         @test occursin("[COMMON-LINE-120]", report_text)
         @test occursin("[ODIN-ALLOCATION-CONTEXT]", report_text)
         @test occursin("$allocation_path:3:10:", report_text)
+
+        markdown = IOBuffer()
+        OdinJuliaAnalysis.write_markdown_report(markdown, report)
+        markdown_text = String(take!(markdown))
+        @test occursin(
+            "[`z_allocation.odin:3`](../../z_allocation.odin#L3)",
+            markdown_text)
+        @test occursin("](../../a_long.jl#L1)", markdown_text)
         report_position = findfirst("\nREPORT (1)\n", report_text)
         warning_position = findfirst("\nWARN (3)\n", report_text)
         failure_position = findfirst("\nFAIL (1)\n", report_text)

@@ -706,7 +706,7 @@ function write_markdown_findings(io, report)
         println(io, "| Response | Location | Rule | Measurement | Message |")
         println(io, "| --- | --- | --- | --- | --- |")
         for item in grouped[path]
-            location = "$(item.line):$(item.column)"
+            location = "[$(item.line):$(item.column)](../../$(item.path)#L$(item.line))"
             measurement = diagnostic_measurement(item)
             println(io, "| $(uppercase(response_name(item.response))) | $location | ",
                 "`$(item.rule_id)` | $measurement | $(markdown_cell(item.message)) |")
@@ -745,8 +745,10 @@ function write_markdown_allocations(io, report)
         policy = item.reviewed_policy_id === nothing ? "-" :
             "`$(markdown_cell(item.reviewed_policy_id))`: " *
             markdown_cell(something(item.reviewed_policy_reason, ""))
+        location = "[`$(markdown_cell(item.path)):$(item.line)`]" *
+            "(../../$(item.path)#L$(item.line))"
         println(io, "| $(uppercase(response_name(item.response))) | ",
-            "`$(markdown_cell(item.path)):$(item.line)` | ",
+            "$location | ",
             "$(markdown_optional(item.procedure)) | ",
             "$(markdown_optional(item.operation)) | ",
             "$(markdown_optional(item.allocation_target)) | ",
