@@ -430,6 +430,7 @@ end
         "analysis-context-allocator-alias-growth",
         "analysis-control-body-finding-growth",
         "analysis-case-body-finding-growth",
+        "analysis-embedded-procedure-finding-growth",
         "analysis-context-allocator-alias-storage",
         "analysis-separator-seen-storage",
     ]

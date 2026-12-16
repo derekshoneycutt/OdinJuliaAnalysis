@@ -29,6 +29,7 @@ end
         "analysis-context-allocator-alias-growth" => 1,
         "analysis-control-body-finding-growth" => 1,
         "analysis-case-body-finding-growth" => 1,
+        "analysis-embedded-procedure-finding-growth" => 1,
         "analysis-context-allocator-alias-storage" => 1,
         "analysis-separator-seen-storage" => 1)
     for (id, count) in expected_counts

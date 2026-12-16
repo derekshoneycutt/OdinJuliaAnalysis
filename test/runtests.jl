@@ -460,6 +460,7 @@ end
     include("odin_engine_tests.jl")
     include("odin_control_body_tests.jl")
     include("odin_case_body_tests.jl")
+    include("odin_embedded_procedure_tests.jl")
     include("odin_initializer_tests.jl")
     include("odin_flat_switch_tests.jl")
     include("odin_compound_declaration_tests.jl")

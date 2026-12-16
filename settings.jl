@@ -64,6 +64,7 @@ AnalysisSettings(
         RuleSetting("ODIN-SINGLE-LINE-CONTROL-BODY", true, Report),
         RuleSetting("ODIN-DO-CONTROL-BODY", true, Report),
         RuleSetting("ODIN-CASE-BODY-PLACEMENT", true, Report),
+        RuleSetting("ODIN-EMBEDDED-PROCEDURE", true, Report),
         RuleSetting("ODIN-NAMED-INITIALIZER-LAYOUT", true, Report),
         RuleSetting("ODIN-STRUCT-INITIALIZER-NAMED-FIELDS", true, Report),
         RuleSetting("ODIN-COMPOUND-LITERAL-DECLARATION", true, Report),
@@ -681,6 +682,16 @@ AnalysisSettings(
                 "check_case_body_placement",
                 :dynamic_growth,
                 "The analysis arena owns case-body findings.";
+                operation="append",
+                target="data.findings",
+                certainty=:potential,
+                response=Ignore),
+            ReviewedAllocationPolicy(
+                "analysis-embedded-procedure-finding-growth",
+                "odin_engine/main.odin",
+                "check_embedded_procedure",
+                :dynamic_growth,
+                "The analysis arena owns embedded-procedure findings.";
                 operation="append",
                 target="data.findings",
                 certainty=:potential,

@@ -2057,6 +2057,38 @@ check_control_bodies :: proc(data: ^Analysis_Visitor_Data, node: ^ast.Node) {
     }
 }
 
+// Identify procedure literals whose ancestry enters another procedure's body.
+is_embedded_procedure :: proc(
+    data: ^Analysis_Visitor_Data, node: ^ast.Node) -> bool {
+    child := node
+    parent := data.positional_index.parents[child]
+    for parent != nil {
+        if enclosing, ok := parent.derived.(^ast.Proc_Lit); ok {
+            if cast(^ast.Node)enclosing.body == child {
+                return true
+            }
+        }
+        child = parent
+        parent = data.positional_index.parents[parent]
+    }
+    return false
+}
+
+// Report procedure literals implemented inside another procedure body.
+check_embedded_procedure :: proc(
+    data: ^Analysis_Visitor_Data, node: ^ast.Node,
+    procedure: ^ast.Proc_Lit) {
+    if procedure.body == nil || !is_embedded_procedure(data, node) {
+        return
+    }
+    append(data.findings, Finding {
+        rule_id = "ODIN-EMBEDDED-PROCEDURE",
+        line = node.pos.line,
+        column = node.pos.column,
+        message = "Move this procedure to package scope and pass needed state explicitly.",
+    })
+}
+
 // Collect the evidence associated with one value declaration.
 visit_value_declaration :: proc(
     data: ^Analysis_Visitor_Data, declaration: ^ast.Value_Decl) {
@@ -2115,6 +2147,9 @@ visit_allocations :: proc(visitor: ^ast.Visitor, node: ^ast.Node) -> ^ast.Visito
     }
     if field, is_field := node.derived.(^ast.Field); is_field {
         collect_field_spacing(data, field)
+    }
+    if procedure, is_procedure := node.derived.(^ast.Proc_Lit); is_procedure {
+        check_embedded_procedure(data, node, procedure)
     }
     if identifier, is_identifier := node.derived.(^ast.Ident); is_identifier {
         append_reference(data, identifier)

@@ -57,6 +57,10 @@ const RULE_REGISTRY = Dict(
         "ODIN-CASE-BODY-PLACEMENT", "odin",
         "Odin Rules > Control Body Formatting",
         "mature", "definite", "report", false),
+    "ODIN-EMBEDDED-PROCEDURE" => RuleDefinition(
+        "ODIN-EMBEDDED-PROCEDURE", "odin",
+        "Odin Rules > Procedure Structure",
+        "mature", "definite", "report", false),
     "SECURITY-UNSAFE-BOUNDARY" => RuleDefinition(
         "SECURITY-UNSAFE-BOUNDARY", "common",
         "Security > Configured Trust Boundaries",

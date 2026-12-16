@@ -281,7 +281,7 @@ flowchart TD
 
 ### Rule Families
 
-The registry contains 88 built-in rules. Every configured rule has an enablement flag and
+The registry contains 89 built-in rules. Every configured rule has an enablement flag and
 one response: `Ignore`, `Report`, `Warn`, or `Fail`.
 
 | Family | Rules | Evidence and intent |
@@ -289,7 +289,7 @@ one response: `Ignore`, `Report`, `Warn`, or `Fail`.
 | Common source hygiene | 4 | Line tiers at 90, 100, and 120 columns; tab detection |
 | Cross-language analysis and policy | 10 | Architecture, call-graph uncertainty, security boundaries, and reviewed-policy drift |
 | Julia core and metrics | 24 | Syntax, behavior, duplicate code, reachability, naming, mutable globals, documentation, metrics, unused imports, and JET |
-| Odin core, metrics, builds, and allocations | 37 | Syntax, control bodies, separator spacing, duplicate code, reachability, naming, globals, documentation, metrics, builds, and allocation evidence |
+| Odin core, metrics, builds, and allocations | 38 | Syntax, procedure structure, control bodies, separator spacing, duplicate code, reachability, naming, globals, documentation, metrics, builds, and allocation evidence |
 | Markdown structure | 5 | Single H1, heading progression, fenced-code language tags, relative links, and image alt text |
 
 Representative rule IDs:
@@ -298,6 +298,7 @@ Representative rule IDs:
 | --- | --- | --- | --- |
 | Syntax | `JULIA-SYNTAX` | `ODIN-SYNTAX` | - |
 | Control body formatting | - | `ODIN-SINGLE-LINE-CONTROL-BODY`, `ODIN-DO-CONTROL-BODY`, `ODIN-CASE-BODY-PLACEMENT` | - |
+| Procedure structure | - | `ODIN-EMBEDDED-PROCEDURE` | - |
 | Separator spacing | - | `ODIN-DECLARATION-COLON-SPACING`, `ODIN-EQUALS-SPACING`, `ODIN-INFERRED-DECLARATION-SPACING`, `ODIN-CONSTANT-DECLARATION-SPACING` | - |
 | Naming | `JULIA-NAMING` | `ODIN-NAMING` | `NAMING-POLICY-DRIFT` |
 | Mutable globals | `JULIA-NONCONST-GLOBAL`, `JULIA-CONST-MUTABLE-REF` | `ODIN-NONCONST-GLOBAL` | - |
@@ -348,6 +349,19 @@ compiler `-disallow-do` flag.
 
 The `*-REPORT`, `*-WARN`, and `*-FAIL` metric rules use exact, increasing thresholds.
 This preserves low-severity visibility without making every review signal block a build.
+
+### Odin Embedded Procedures
+
+`ODIN-EMBEDDED-PROCEDURE` reports each procedure literal with a body nested inside
+another procedure body, including named local helpers and anonymous callbacks. Findings
+point to the inner `proc` keyword and recommend moving the procedure to package scope,
+passing any required state explicitly. Top-level procedures, package-level initializer
+literals, procedure type declarations, callback references, and bodyless foreign
+declarations are not reported.
+
+The rule defaults to `Report`; configure its response like any other rule. For example,
+add `RuleSetting("ODIN-EMBEDDED-PROCEDURE", true, Fail)` to make embedded procedures
+block the project when the failure threshold is `Fail`.
 
 ### Odin Separator Spacing
 
