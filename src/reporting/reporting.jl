@@ -137,6 +137,7 @@ function write_text_report(io, report, color, warning_limit, report_limit)
     end
 
     write_engine_failures(io, report.engines, use_color)
+    write_odin_build_failures(io, report.odin_builds, use_color)
     write_analysis_summary(io, report.diagnostics, use_color)
     println(io)
     status = styled(
@@ -369,6 +370,22 @@ function write_ignored_summary(io, ignored_counts)
     println(io, "IGNORED ($total)")
     for rule_id in sort!(collect(keys(ignored_counts)))
         println(io, "  $rule_id: $(ignored_counts[rule_id])")
+    end
+end
+
+"""Write captured Odin build streams for failed analytical vet targets."""
+function write_odin_build_failures(io, builds, use_color)
+    failed = filter(build -> build.status == "failed", builds)
+    isempty(failed) && return
+    println(io)
+    println(io, styled("ODIN BUILD FAILURES", "\e[1m", use_color))
+    for build in failed
+        println(io, styled("FAIL", "\e[1;31m", use_color),
+            " [$(build.id)] exit code $(build.exit_code)")
+        isempty(chomp(build.stdout)) ||
+            println(io, "stdout:\n", chomp(build.stdout))
+        isempty(chomp(build.stderr)) ||
+            println(io, "stderr:\n", chomp(build.stderr))
     end
 end
 

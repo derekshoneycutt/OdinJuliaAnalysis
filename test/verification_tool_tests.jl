@@ -46,6 +46,47 @@
     write_report(trace_output, [structured_failure]; verbosity=Trace)
     @test occursin("machine report", String(take!(trace_output)))
 
+    failure = PhaseResult(
+        "Application tests",
+        "1 failed",
+        UInt64(1),
+        "FAIL",
+        "Failed tests:\n- package.test\n",
+        Dict{String, Any}())
+    later_ran = Ref(false)
+    stopped = run_phases([
+        ("Run application tests", () -> failure),
+        ("Analyze repository", () -> begin
+            later_ran[] = true
+            PhaseResult(
+                "Repository analysis",
+                "ok",
+                UInt64(1),
+                "PASS",
+                "",
+                Dict{String, Any}())
+        end),
+    ]; progress_io=nothing)
+    @test length(stopped) == 1
+    @test only(stopped).status == "FAIL"
+    @test !later_ran[]
+
+    odin_output = IOBuffer()
+    odin_report = (
+        sqlite_validation=(status="passed",),
+        odin_builds=[(
+            id="application",
+            status="failed",
+            exit_code=1,
+            stdout="",
+            stderr="src/main.odin(1:1) Error: syntax error\n")],
+        diagnostics=Any[])
+    write_analysis_diagnostics(odin_output, odin_report, false)
+    odin_text = String(take!(odin_output))
+    @test occursin("ODIN BUILD FAILURES", odin_text)
+    @test occursin("FAIL [application] exit code 1", odin_text)
+    @test occursin("src/main.odin(1:1) Error: syntax error", odin_text)
+
     json_output = IOBuffer()
     write_report(json_output, results; format="json")
     report = JSON.parse(String(take!(json_output)))

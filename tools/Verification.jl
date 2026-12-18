@@ -132,12 +132,14 @@ function run_phases(phases; heading::String="Run verification", progress_io=stde
         println(progress_io, "VERIFICATION PROGRESS")
         flush(progress_io)
     end
-    return [run_progress_phase(
-        progress_io,
-        index,
-        length(phases),
-        name,
-        operation) for (index, (name, operation)) in enumerate(phases)]
+    results = PhaseResult[]
+    for (index, (name, operation)) in enumerate(phases)
+        result = run_progress_phase(
+            progress_io, index, length(phases), name, operation)
+        push!(results, result)
+        result.status == "PASS" || break
+    end
+    return results
 end
 
 """Run one phase with interactive feedback or unchanged static progress in logs."""
@@ -359,6 +361,21 @@ end
 function write_analysis_diagnostics(io::IO, report, use_color::Bool)
     report === nothing && return
     write_sqlite_runtime_summary(io, report)
+    if hasproperty(report, :odin_builds)
+        failed_builds = filter(build -> build.status == "failed", report.odin_builds)
+        if !isempty(failed_builds)
+            println(io)
+            println(io, styled("ODIN BUILD FAILURES", ANSI_BOLD, use_color))
+            for build in failed_builds
+                println(io, styled("FAIL", ANSI_RED, use_color),
+                    " [$(build.id)] exit code $(build.exit_code)")
+                isempty(chomp(build.stdout)) ||
+                    println(io, "stdout:\n", chomp(build.stdout))
+                isempty(chomp(build.stderr)) ||
+                    println(io, "stderr:\n", chomp(build.stderr))
+            end
+        end
+    end
     visible = filter(item -> lowercase(String(item.response)) in ("warn", "fail"),
         report.diagnostics)
     isempty(visible) && return

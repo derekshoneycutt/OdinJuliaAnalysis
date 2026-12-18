@@ -317,6 +317,14 @@ end
                 first(findfirst("## Analytical Odin Builds", report_text))
         end
 
+        terminal_output = IOBuffer()
+        OdinJuliaAnalysis.write_report(
+            terminal_output, report, "text"; color=:never)
+        terminal_text = String(take!(terminal_output))
+        @test occursin("ODIN BUILD FAILURES", terminal_text)
+        @test occursin("[missing]", terminal_text)
+        @test occursin("exit code", terminal_text)
+
         rules = Dict(
             "ODIN-BUILD-FAILED" => RuleSetting(
                 "ODIN-BUILD-FAILED", true, Warn))
