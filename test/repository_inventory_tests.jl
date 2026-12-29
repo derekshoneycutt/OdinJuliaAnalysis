@@ -598,6 +598,60 @@ end
     end
 end
 
+@testset "canonical hierarchy ownership" begin
+    mktempdir() do root
+        path = joinpath(root, "app.jl")
+        write(path, "outer() = inner()\ninner() = 1\n")
+        relative_path = "app.jl"
+        files = OdinJuliaAnalysis.analyze_files(
+            root, [path], Dict{String, Int}(), Diagnostic[])
+        outer = FunctionAnalysis(
+            relative_path,
+            "julia",
+            "outer";
+            start_line=1,
+            end_line=2,
+            executable_lines=1,
+            parameter_count=0,
+            cyclomatic_complexity=1,
+            cognitive_complexity=nothing,
+            documented=true)
+        inner = FunctionAnalysis(
+            relative_path,
+            "julia",
+            "inner";
+            start_line=2,
+            end_line=2,
+            executable_lines=1,
+            parameter_count=0,
+            cyclomatic_complexity=1,
+            cognitive_complexity=nothing,
+            documented=true)
+        declaration = DeclarationRecord(
+            relative_path, "julia", "inner", "inner", "function",
+            nothing, 2, 1)
+        nested = OdinJuliaAnalysis.nest_analysis_files(
+            files,
+            FunctionAnalysis[outer, inner];
+            declarations=DeclarationRecord[declaration])
+
+        nested_file = only(nested)
+        @test length(nested_file.functions) == 2
+        nested_inner = only(filter(
+            item -> item.name == "inner",
+            nested_file.functions))
+        @test nested_inner.declarations == DeclarationRecord[declaration]
+
+        index = OdinJuliaAnalysis.analysis_hierarchy_index(
+            FunctionAnalysis[outer, inner])
+        @test OdinJuliaAnalysis.owning_function_index(
+            FunctionAnalysis[outer, inner], index, relative_path, 2) ==
+            findfirst(item -> item.name == "inner", (outer, inner))
+        @test OdinJuliaAnalysis.owning_function_index(
+            FunctionAnalysis[outer, inner], index, "missing.jl", 1) === nothing
+    end
+end
+
 @testset "discovery exclusions" begin
     mktempdir() do root
         mkpath(joinpath(root, "vendor"))

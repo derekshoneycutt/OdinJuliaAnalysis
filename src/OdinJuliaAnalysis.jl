@@ -608,7 +608,7 @@ function assemble_analysis_report(
         root, files, state.struct_counts, state.diagnostics, state.sql_sources,
         state.hlsl_sources, state.positional_initializers)
     statistics = calculate_repository_statistics(files_analysis, state.functions)
-    run_repository_extension_phase!(
+    nested_files = run_repository_extension_phase!(
         state, root, files, configuration, files_analysis, statistics)
     append!(state.engines, extension_engine_statuses(
         configuration.extensions, state.extension_results))
@@ -628,7 +628,7 @@ function assemble_analysis_report(
     report_state = merge(state, (;
         root, files, files_by_language, files_analysis, statistics,
         test_coverage_statistics=state.test_coverage_statistics[],
-        ignored, rule_summaries, exit_code, configuration))
+        ignored, rule_summaries, exit_code, configuration, nested_files))
     return canonical_analysis_report(report_state)
 end
 
@@ -640,7 +640,7 @@ function run_repository_extension_phase!(
     configuration,
     files_analysis,
     statistics)
-    run_extension_phase!(
+    return run_extension_phase!(
         state.extension_results,
         state.diagnostics,
         configuration,
@@ -668,7 +668,8 @@ end
 
 """Construct the canonical report from fully analyzed repository state."""
 function canonical_analysis_report(state)
-    nested_files = canonical_analysis_files(state)
+    nested_files = haskey(state, :nested_files) && state.nested_files !== nothing ?
+        state.nested_files : canonical_analysis_files(state)
     override_counts = initializer_override_counts(state)
     return AnalysisReport(
         "4.12.0",

@@ -85,6 +85,9 @@ function run_extension_phase!(
     interop_signatures=InteropSignature[],
     interop_pairs=InteropBridgePair[],
     statistics=nothing)
+    any(extension ->
+        phase in invoke_extension_phases(extension),
+        configuration.extensions) || return nothing
     nested_files = nest_analysis_files(
         files,
         functions;
@@ -111,6 +114,7 @@ function run_extension_phase!(
         statistics)
     execute_extensions!(
         results, diagnostics, configuration, phase, context)
+    return nested_files
 end
 
 """Execute phase extensions and retain their validated results."""

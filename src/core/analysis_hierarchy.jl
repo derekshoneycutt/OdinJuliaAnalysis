@@ -28,6 +28,22 @@ function AnalysisEvidence()
         InteropBridgePair[])
 end
 
+struct AnalysisHierarchyIndex
+    functions_by_path::Dict{String, Vector{Int}}
+end
+
+"""Build one source-file lookup index for canonical function ownership."""
+function analysis_hierarchy_index(functions)
+    functions_by_path = Dict{String, Vector{Int}}()
+    for (index, item) in enumerate(functions)
+        indices = get!(functions_by_path, item.path) do
+            Int[]
+        end
+        push!(indices, index)
+    end
+    return AnalysisHierarchyIndex(functions_by_path)
+end
+
 """Build the canonical file/function hierarchy from flat engine inventories."""
 function nest_analysis_files(
     files,
@@ -43,6 +59,7 @@ function nest_analysis_files(
     test_coverage=TestCoverageEvidence[],
     interop_signatures=InteropSignature[],
     interop_pairs=InteropBridgePair[])
+    hierarchy_index = analysis_hierarchy_index(functions)
     function_evidence = [AnalysisEvidence() for _ in functions]
     file_evidence = [AnalysisEvidence() for _ in files]
     file_indices = Dict(file.path => index for (index, file) in enumerate(files))
@@ -51,6 +68,7 @@ function nest_analysis_files(
         file_evidence,
         file_indices,
         functions;
+        hierarchy_index,
         declarations,
         import_bindings,
         references,
@@ -66,15 +84,23 @@ function nest_analysis_files(
         file_evidence,
         file_indices,
         functions,
+        hierarchy_index,
         interop_signatures,
         interop_pairs)
 
     nested_functions = [nested_function(item, function_evidence[index])
         for (index, item) in enumerate(functions)]
+    nested_functions_by_path = Dict{String, Vector{FunctionAnalysis}}()
+    for item in nested_functions
+        bucket = get!(nested_functions_by_path, item.path) do
+            FunctionAnalysis[]
+        end
+        push!(bucket, item)
+    end
     return [nested_file(
         file,
         file_evidence[index],
-        filter(item -> item.path == file.path, nested_functions))
+        get(nested_functions_by_path, file.path, FunctionAnalysis[]))
         for (index, file) in enumerate(files)]
 end
 
@@ -84,6 +110,7 @@ function assign_analysis_records!(
     file_evidence,
     file_indices,
     functions;
+    hierarchy_index,
     declarations,
     import_bindings,
     references,
@@ -108,7 +135,7 @@ function assign_analysis_records!(
         (interop_signatures, :interop_signatures, item -> (item.path, item.line)))
     for (records, field, location) in inventories
         assign_records!(function_evidence, file_evidence, file_indices, functions,
-            records, field, location)
+            hierarchy_index, records, field, location)
     end
 end
 
@@ -118,27 +145,34 @@ function assign_records!(
     file_evidence,
     file_indices,
     functions,
+    hierarchy_index,
     records,
     field,
     location)
     for record in records
         path, line = location(record)
-        function_index = owning_function_index(functions, path, line)
+        function_index = owning_function_index(
+            functions, hierarchy_index, path, line)
         target = function_index === nothing ? file_evidence[file_indices[path]] :
             function_evidence[function_index]
         push!(getproperty(target, field), record)
     end
 end
 
-"""Return the innermost function containing one source location."""
-function owning_function_index(functions, path, line)
-    matches = findall(functions) do item
-        item.path == path && item.start_line <= line <= item.end_line
+"""Return the innermost indexed function containing one source location."""
+function owning_function_index(functions, hierarchy_index, path, line)
+    indices = get(hierarchy_index.functions_by_path, path, Int[])
+    best_index = nothing
+    best_span = typemax(Int)
+    for index in indices
+        item = functions[index]
+        item.start_line <= line <= item.end_line || continue
+        span = item.end_line - item.start_line
+        span < best_span || continue
+        best_index = index
+        best_span = span
     end
-    isempty(matches) && return nothing
-    return argmin(
-        index -> functions[index].end_line - functions[index].start_line,
-        matches)
+    return best_index
 end
 
 """Return the primary occurrence location for one cross-function clone group."""
@@ -153,6 +187,7 @@ function assign_interop_pairs!(
     file_evidence,
     file_indices,
     functions,
+    hierarchy_index,
     signatures,
     pairs)
     for pair in pairs
@@ -160,7 +195,8 @@ function assign_interop_pairs!(
         path = signature === nothing ? something(pair.julia_path, pair.odin_path) :
             signature.path
         line = signature === nothing ? 1 : signature.line
-        function_index = owning_function_index(functions, path, line)
+        function_index = owning_function_index(
+            functions, hierarchy_index, path, line)
         target = function_index === nothing ? file_evidence[file_indices[path]] :
             function_evidence[function_index]
         push!(target.interop_pairs, pair)
