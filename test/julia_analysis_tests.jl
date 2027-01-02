@@ -1,3 +1,5 @@
+using CodeComplexity
+
 @testset "Julia syntax" begin
     diagnostics = OdinJuliaAnalysis.JuliaEngine.check_syntax(
         "fixture.jl",
@@ -564,6 +566,99 @@ end
     token_source = "kinds = (:function, :macro, :(->))\n"
     @test isempty(OdinJuliaAnalysis.JuliaEngine.analyze_functions(
         "tokens.jl", token_source))
+end
+
+@testset "Julia file facts and metric expressions are reused" begin
+    engine = OdinJuliaAnalysis.JuliaEngine
+    configuration = OdinJuliaAnalysis.load_settings()
+    source = join([
+        "\"\"\"Document a module.\"\"\"",
+        "module Fixture",
+        "using Example: item",
+        "struct Record end",
+        "\"\"\"Document a function.\"\"\"",
+        "function qualified(value)",
+        "    item(value)",
+        "end",
+        "\"\"\"Document a macro.\"\"\"",
+        "macro named(value)",
+        "    value",
+        "end",
+        "anonymous = value -> value > 0 ? value : 0",
+        "undocumented(value) = (value, value + 1, value + 2)",
+        "end",
+    ], "\n")
+    context = engine.file_context("fixture.jl", source)
+    functions = engine.analyze_functions(context)
+    @test functions === engine.analyze_functions(context)
+    @test JSON.json(functions) ==
+        JSON.json(engine.analyze_functions("fixture.jl", source))
+    @test engine.analyze_functions(
+        engine.file_context("fixture.jl", source)) !== functions
+    @test engine.check(context, configuration) == engine.check(
+        "fixture.jl", source, configuration)
+    @test engine.analyze_declarations(context) ==
+        engine.analyze_declarations("fixture.jl", source)
+    @test engine.analyze_dependencies(context) ==
+        engine.analyze_dependencies("fixture.jl", source)
+    @test engine.analyze_import_bindings(context) ==
+        engine.analyze_import_bindings("fixture.jl", source)
+    @test engine.analyze_references(context) ==
+        engine.analyze_references("fixture.jl", source)
+    @test engine.analyze_calls(context) == engine.analyze_calls("fixture.jl", source)
+    @test engine.analyze_includes(context) ==
+        engine.analyze_includes("fixture.jl", source)
+    @test engine.analyze_clone_candidates(context) ==
+        engine.analyze_clone_candidates("fixture.jl", source)
+    @test engine.analyze_interop(context) == engine.analyze_interop("fixture.jl", source)
+    @test engine.analyze_modules(context) == engine.analyze_modules("fixture.jl", source)
+    @test engine.file_facts(context) == (struct_count=1,
+        documentation_lines=Set([1, 5, 9]))
+    @test engine.struct_count(context) == engine.struct_count(source)
+    @test engine.documentation_comment_lines(context) ==
+        engine.documentation_comment_lines(source)
+    @test [item.name for item in functions] ==
+        ["qualified", "@named", "<anonymous>", "undocumented"]
+    @test [item.cyclomatic_complexity for item in functions] == [1, 1, 2, 1]
+    @test [item.cognitive_complexity for item in functions] == [0, 0, 2, 0]
+    @test [item.documented for item in functions] == [true, true, false, false]
+    @test [item.subject for item in filter(
+        item -> item.rule_id == "JULIA-RETURN-TUPLE",
+        engine.check(context, configuration))] == ["undocumented"]
+    @test only(filter(item -> item.rule_id == "JULIA-DOC-MISSING",
+        engine.check(context, configuration))).subject == "undocumented"
+    @test length(context.expressions) == length(functions)
+
+    invalid_context, diagnostics = engine.checked_context(
+        "invalid.jl", "function broken(\n", configuration)
+    @test invalid_context === nothing
+    @test only(diagnostics).rule_id == "JULIA-SYNTAX"
+end
+
+@testset "Julia metric names and scores match CodeComplexity" begin
+    engine = OdinJuliaAnalysis.JuliaEngine
+    sources = [
+        "f(x) = x + 1",
+        "function f(x)\n x > 0 && return x\n x\nend",
+        "macro m(x)\n x\nend",
+        "x -> x + 1",
+        "(::Thing)(x, y) = x > y ? x : y",
+        "A.f(x) = x",
+        "function (a::T)(x) where T\n x\nend",
+        "function f(x::T) where T\n f(x)\nend",
+        "function f(x)\n if x > 0\n x\n elseif x < 0\n -x\n else\n 0\n end\nend",
+    ]
+    for source in sources
+        context = engine.file_context("fixture.jl", source)
+        item = only(engine.analyze_functions(context))
+        cyclomatic = only(CodeComplexity.measure_report(
+            CodeComplexity.CyclomaticComplexity(), source))
+        cognitive = only(CodeComplexity.measure_report(
+            CodeComplexity.CognitiveComplexity(), source))
+        @test item.name == cyclomatic.name == cognitive.name
+        @test item.cyclomatic_complexity == cyclomatic.value
+        @test item.cognitive_complexity == cognitive.value
+    end
 end
 
 @testset "source statistics result contract" begin

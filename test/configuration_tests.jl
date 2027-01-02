@@ -433,6 +433,11 @@ end
         "analysis-embedded-procedure-finding-growth",
         "analysis-context-allocator-alias-storage",
         "analysis-separator-seen-storage",
+        "binary-writer-storage",
+        "binary-byte-growth",
+        "binary-integer-growth",
+        "binary-string-growth",
+        "binary-envelope-growth",
     ]
     ignored_response = ReviewedAllocationPolicy(
         "ignored-response",
@@ -692,6 +697,32 @@ end
             failed_report.engines))
         @test failed_engine.status == "failed"
         @test occursin("fixture extension failed", failed_engine.message)
+    end
+
+    @testset "extension phase contract normalization" begin
+        fixture = Module(gensym(:ExtensionPhaseFixture))
+        Base.include_string(fixture, """
+            using OdinJuliaAnalysis
+            import OdinJuliaAnalysis: extension_id, extension_phases
+            struct PhaseFixture <: AnalysisExtension
+                phases::Any
+            end
+            extension_id(::PhaseFixture) = "phase-contract"
+            extension_phases(extension::PhaseFixture) = extension.phases
+            """)
+        phase_fixture = fixture.PhaseFixture
+        ordered = phase_fixture([AfterDiscovery, AfterLanguageAnalysis, AfterDiscovery])
+        @test OdinJuliaAnalysis.invoke_extension_phases(ordered) ==
+            Set((AfterDiscovery, AfterLanguageAnalysis))
+        @test OdinJuliaAnalysis.invoke_extension_phases(
+            phase_fixture(Iterators.filter(_ -> true, (AfterDiscovery,)))) ==
+            Set((AfterDiscovery,))
+        @test isempty(OdinJuliaAnalysis.invoke_extension_phases(
+            phase_fixture(AnalysisPhase[])))
+        @test_throws ArgumentError OdinJuliaAnalysis.invoke_extension_phases(
+            phase_fixture([:invalid]))
+        @test_throws ArgumentError OdinJuliaAnalysis.invoke_extension_phases(
+            phase_fixture(missing))
     end
 
     mktempdir() do root

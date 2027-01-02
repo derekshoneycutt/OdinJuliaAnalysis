@@ -91,3 +91,28 @@ end
         @test OdinJuliaAnalysis.analysis_exit_code(diagnostics, [], configuration) == 1
     end
 end
+
+@testset "unrolled Odin loops preserve control and metric evidence" begin
+    mktempdir() do root
+        path = joinpath(root, "unrolled.odin")
+        write(path, """
+        package fixture
+        range :: proc() {
+            #unroll for item in 0..<2 {
+                _ = item
+            }
+        }
+        counted :: proc() {
+            #unroll(2) for index := 0; index < 2; index += 1 {
+                _ = index
+            }
+        }
+        """)
+        analysis = OdinJuliaAnalysis.OdinEngine.analyze(
+            root, [path], OdinJuliaAnalysis.load_settings())
+        @test !any(item -> item.rule_id == "ODIN-SYNTAX" ||
+            item.rule_id in CONTROL_BODY_RULES, analysis.diagnostics)
+        @test [(item.name, item.cyclomatic_complexity)
+            for item in analysis.functions] == [("range", 2), ("counted", 2)]
+    end
+end

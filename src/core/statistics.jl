@@ -118,12 +118,13 @@ function analyze_source_statistics(
         normalized_path, source, function_name, line)
     language == "hlsl" && return hlsl_source_statistics(
         normalized_path, source, function_name, line)
-    functions, struct_count = language == "julia" ?
+    functions, facts = language == "julia" ?
         julia_source_metrics(normalized_path, source) :
         odin_source_metrics(path)
     sort!(functions; by=function_statistics_sort_key)
     file = analyze_file(
-        normalized_path, path, source, language, true, struct_count)
+        normalized_path, path, source, language, true, facts.struct_count;
+        julia_documentation_lines=facts.documentation_lines)
     compact_functions = function_statistics.(functions)
     selected, selection = select_function_statistics(
         compact_functions, function_name, line)
@@ -166,11 +167,13 @@ function function_statistics_sort_key(item)
         item.name), '\0')
 end
 
-"""Collect parser-backed Julia function and struct measurements."""
+"""Collect parser-backed Julia function, struct, and docstring-line measurements."""
 function julia_source_metrics(path, source)
     try
-        functions = JuliaEngine.analyze_functions(path, source)
-        return functions, JuliaEngine.struct_count(source)
+        context = JuliaEngine.file_context(path, source)
+        functions = JuliaEngine.analyze_functions(context)
+        facts = JuliaEngine.file_facts(context)
+        return functions, facts
     catch error
         error isa JuliaSyntax.ParseError || rethrow()
         throw(ArgumentError("Julia source could not be parsed: $(sprint(showerror, error))"))
@@ -183,7 +186,8 @@ function odin_source_metrics(path)
     analysis = OdinEngine.analyze_metrics(root, [abspath(path)])
     analysis.parsed || throw(ArgumentError("Odin source could not be parsed: $path"))
     relative_path = relpath(abspath(path), root)
-    return analysis.functions, get(analysis.struct_counts, relative_path, 0)
+    struct_count = get(analysis.struct_counts, relative_path, 0)
+    return analysis.functions, (struct_count, documentation_lines=nothing)
 end
 
 """Project one canonical function record into the compact statistics schema."""

@@ -2414,15 +2414,35 @@ main :: proc() {
     register: Initializer_Register
     initializer_register_init(
         &register, &register_arena, register_allocator, register_limit)
-    declaration_paths := os.get_env(
-        "ODIN_ENGINE_DECLARATIONS", context.temp_allocator)
-    declarations: []string
-    if declaration_paths != "" {
-        declarations = strings.split(declaration_paths, "\n", context.temp_allocator)
-    }
+    declarations := analysis_declaration_files()
     prepare_initializer_register(
         &register, declarations, os.args[1:], &analysis_arena, analysis_allocator)
-    emit_analysis_files(os.args[1:], &analysis_arena, analysis_allocator, &register)
+    emit_analysis_format(os.args[1:], &analysis_arena, analysis_allocator, &register)
+}
+
+// Resolve optional stock declaration paths without extending the command coordinator.
+analysis_declaration_files :: proc() -> []string {
+    declaration_paths := os.get_env(
+        "ODIN_ENGINE_DECLARATIONS", context.temp_allocator)
+    if declaration_paths != "" {
+        return strings.split(declaration_paths, "\n", context.temp_allocator)
+    }
+    return nil
+}
+
+// Select the private wire format while preserving direct JSON callers.
+emit_analysis_format :: proc(
+    files: []string, scratch: ^vmem.Arena, allocator: runtime.Allocator,
+    register: ^Initializer_Register) {
+    format := os.get_env("ODIN_ENGINE_FORMAT", context.temp_allocator)
+    if format == "binary" {
+        emit_binary_files(files, scratch, allocator, register)
+    } else if format == "" || format == "json" {
+        emit_analysis_files(files, scratch, allocator, register)
+    } else {
+        fmt.eprintf("Unknown Odin analysis format: %s\n", format)
+        os.exit(2)
+    }
 }
 
 // Serialize every source-backed string before releasing the file's arena.
@@ -2440,13 +2460,18 @@ emit_file_summary :: proc(
 
 // A failed output write must fail the native process, not return truncated success.
 write_analysis_json :: proc(text: string) {
-    bytes := transmute([]u8)text
-    for len(bytes) > 0 {
-        written, error := os.write(os.stdout, bytes)
+    write_analysis_bytes(transmute([]u8)text)
+}
+
+// Write bounded bytes without copying or silently accepting a short write.
+write_analysis_bytes :: proc(bytes: []u8) {
+    remaining := bytes
+    for len(remaining) > 0 {
+        written, error := os.write(os.stdout, remaining)
         if error != nil || written == 0 {
             fmt.eprintln("Odin analysis engine could not write its response.")
             os.exit(2)
         }
-        bytes = bytes[written:]
+        remaining = remaining[written:]
     }
 }

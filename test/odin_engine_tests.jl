@@ -8,6 +8,86 @@
     end
 end
 
+@testset "typed Odin engine response decoding" begin
+    mktempdir() do root
+        path = joinpath(root, "fixture.odin")
+        write(path, "package fixture\nexample :: proc(value: int) { _ = value }\n")
+        native = OdinJuliaAnalysis.OdinEngine.analyze_files([path])
+        decode = OdinJuliaAnalysis.OdinEngine.decode_odin_engine_response
+        encoded = JSON.json(native)
+        @test decode(encoded) == native
+
+        value = JSON.parse(encoded)
+        value["future_root"] = true
+        summary = first(value["files"])
+        summary["future_summary"] = true
+        reference = first(summary["references"])
+        reference["future_reference"] = true
+        @test decode(JSON.json(value)) == native
+
+        delete!(reference, "column")
+        @test_throws ArgumentError decode(JSON.json(value))
+        reference["column"] = 1
+        reference["scope"] = nothing
+        @test_throws MethodError decode(JSON.json(value))
+        reference["scope"] = ""
+        reference["line"] = "1"
+        @test_throws MethodError decode(JSON.json(value))
+
+        value = JSON.parse(encoded)
+        delete!(value, "schema_version")
+        @test_throws ArgumentError decode(JSON.json(value))
+        value["schema_version"] = "incompatible"
+        @test_throws ErrorException decode(JSON.json(value))
+    end
+end
+
+@testset "binary Odin engine response decoding" begin
+    mktempdir() do root
+        path = joinpath(root, "fixture.odin")
+        write(path,
+            "package fixture\n// caf\u00e9\nexample :: proc(value: int) { _ = value }\n")
+        engine = OdinJuliaAnalysis.OdinEngine
+        json = engine.analyze_files([path]; format=:json)
+        binary = engine.analyze_files([path]; format=:binary)
+        @test binary == json
+        withenv("EUCLID_ODIN_ANALYSIS_FORMAT" => nothing) do
+            @test engine.odin_engine_format() == :binary
+        end
+        withenv("EUCLID_ODIN_ANALYSIS_FORMAT" => "json") do
+            @test engine.odin_engine_format() == :json
+        end
+        withenv("ODIN_ENGINE_FORMAT" => "binary") do
+            @test engine.analyze_files([path]; format=:json) == json
+        end
+
+        command = addenv(Cmd([engine.ENGINE_BUILD, path]),
+            Dict("ODIN_ENGINE_FORMAT" => "binary"))
+        bytes = read(command)
+        @test engine.decode_odin_engine_binary(bytes) == json
+        @test_throws ArgumentError engine.decode_odin_engine_binary(UInt8[])
+        @test_throws ArgumentError engine.decode_odin_engine_binary(bytes[1:end-1])
+
+        invalid = copy(bytes)
+        invalid[1] = 0
+        @test_throws ArgumentError engine.decode_odin_engine_binary(invalid)
+        invalid = copy(bytes)
+        invalid[5] = 2
+        @test_throws ArgumentError engine.decode_odin_engine_binary(invalid)
+        invalid = copy(bytes)
+        invalid[13] = UInt8('9')
+        @test_throws ErrorException engine.decode_odin_engine_binary(invalid)
+        invalid = copy(bytes)
+        invalid[33:40] .= 0xff
+        @test_throws ArgumentError engine.decode_odin_engine_binary(invalid)
+
+        reader = engine.BinaryReader(UInt8[0x80, 0, 0, 0], 1, 4, String[])
+        @test_throws ArgumentError engine.binary_read_string(reader)
+        reader = engine.BinaryReader(UInt8[1, 0, 0, 0, 0xff], 1, 5, String[])
+        @test_throws ArgumentError engine.binary_read_string(reader)
+    end
+end
+
 @testset "repository Odin allocation reviews and procedure metrics" begin
     root = normpath(joinpath(@__DIR__, ".."))
     paths = [joinpath(root, "odin_engine", file)

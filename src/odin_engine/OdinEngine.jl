@@ -260,10 +260,12 @@ function analyze_metrics(root::String, files::Vector{String})
 end
 
 """Run the native parser for the requested Odin source files."""
-function analyze_files(files)
+function analyze_files(files; format::Symbol=odin_engine_format())
+    format in (:json, :binary) ||
+        throw(ArgumentError("unknown Odin analysis format: $format"))
     ensure_engine()
     declaration_files = stock_collection_declarations(files)
-    environment = Dict{String, String}()
+    environment = Dict("ODIN_ENGINE_FORMAT" => string(format))
     if !isempty(declaration_files)
         odin_root = readchomp(`odin root`)
         push!(environment,
@@ -271,12 +273,30 @@ function analyze_files(files)
             "ODIN_ENGINE_DECLARATIONS" => join(declaration_files, '\n'))
     end
     command = addenv(Cmd(vcat([ENGINE_BUILD], files)), environment)
-    response = decode_odin_engine_value(
-        OdinEngineResponse, JSON.parse(read(command, String)))
-    response.schema_version == SCHEMA_VERSION || error(
-        "Odin engine schema mismatch: expected $SCHEMA_VERSION, " *
-        "received $(response.schema_version)")
+    format == :binary && return decode_odin_engine_binary(read(command))
+    return decode_odin_engine_response(read(command, String))
+end
+
+"""Select the private Odin wire format without changing public analyzer JSON."""
+function odin_engine_format()
+    value = get(ENV, "EUCLID_ODIN_ANALYSIS_FORMAT", "binary")
+    value in ("json", "binary") ||
+        throw(ArgumentError("unknown Odin analysis format: $value"))
+    return Symbol(value)
+end
+
+"""Decode native JSON directly into the typed response and validate its schema."""
+function decode_odin_engine_response(source::String)
+    response = JSON.parse(source, OdinEngineResponse; unknown_fields=:ignore)
+    validate_odin_engine_schema(response.schema_version)
     return response
+end
+
+"""Reject incompatible native schema versions independently of wire format."""
+function validate_odin_engine_schema(schema_version::String)
+    schema_version == SCHEMA_VERSION || error(
+        "Odin engine schema mismatch: expected $SCHEMA_VERSION, " *
+        "received $schema_version")
 end
 
 """Return bounded stock collection sources needed by analyzed imports."""
@@ -300,16 +320,6 @@ function stock_collection_declarations(files)
             readdir(directory; join=true)))
     end
     return sort!(declarations)
-end
-
-"""Decode one JSON.jl value into the native Odin engine response schema."""
-function decode_odin_engine_value(::Type{T}, value) where {T}
-    T <: AbstractVector && return collect(eltype(T), (
-        decode_odin_engine_value(eltype(T), item) for item in value))
-    T <: NamedTuple && return T(Tuple(
-        decode_odin_engine_value(fieldtype(T, index), value[String(name)])
-        for (index, name) in enumerate(fieldnames(T))))
-    return convert(T, value)
 end
 
 """Create mutable collections for one native Odin analysis response."""
@@ -1107,5 +1117,7 @@ function syntax_diagnostic(root, summary)
         0,
         "odin-ast")
 end
+
+include("binary.jl")
 
 end

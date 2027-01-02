@@ -384,38 +384,25 @@ report_progress(progress, message) = progress === nothing || progress(message)
 
 """Run julia-specific checks on an individual julia file."""
 function analyze_julia_source_file!(relative_path, source, configuration, state)
-    julia_diagnostics = JuliaEngine.check(
+    context, julia_diagnostics = JuliaEngine.checked_context(
         relative_path, source, configuration)
     append!(state.diagnostics, julia_diagnostics)
-    syntax_failed = any(
-        item -> item.rule_id == "JULIA-SYNTAX", julia_diagnostics)
-    syntax_failed || append!(
-        state.functions,
-        JuliaEngine.analyze_functions(relative_path, source))
-    syntax_failed || append!(
-        state.dependencies,
-        JuliaEngine.analyze_dependencies(relative_path, source))
-    syntax_failed || append!(
-        state.declarations,
-        JuliaEngine.analyze_declarations(relative_path, source))
-    syntax_failed || append!(
-        state.import_bindings,
-        JuliaEngine.analyze_import_bindings(relative_path, source))
-    syntax_failed || append!(
-        state.include_edges,
-        JuliaEngine.analyze_includes(relative_path, source))
-    syntax_failed || append!(
-        state.references,
-        JuliaEngine.analyze_references(relative_path, source))
-    syntax_failed || append!(
-        state.call_edges,
-        JuliaEngine.analyze_calls(relative_path, source))
-    syntax_failed || append!(
-        state.clone_candidates,
-        JuliaEngine.analyze_clone_candidates(relative_path, source))
-    syntax_failed || append!(
-        state.interop_signatures,
-        JuliaEngine.analyze_interop(relative_path, source))
+    if context === nothing
+        isempty(julia_diagnostics) && JuliaEngine.file_context(relative_path, source)
+        return
+    end
+    append!(state.diagnostics, JuliaEngine.check(context, configuration))
+    append!(state.functions, JuliaEngine.analyze_functions(context))
+    append!(state.dependencies, JuliaEngine.analyze_dependencies(context))
+    append!(state.declarations, JuliaEngine.analyze_declarations(context))
+    append!(state.import_bindings, JuliaEngine.analyze_import_bindings(context))
+    append!(state.include_edges, JuliaEngine.analyze_includes(context))
+    append!(state.references, JuliaEngine.analyze_references(context))
+    append!(state.call_edges, JuliaEngine.analyze_calls(context))
+    append!(state.clone_candidates, JuliaEngine.analyze_clone_candidates(context))
+    append!(state.interop_signatures, JuliaEngine.analyze_interop(context))
+    append!(state.julia_modules, JuliaEngine.analyze_modules(context))
+    state.julia_file_facts[relative_path] = JuliaEngine.file_facts(context)
 end
 
 """Run common and language-specific checks that operate on individual files."""
@@ -606,7 +593,8 @@ function assemble_analysis_report(
     cap_staging_responses!(state.diagnostics, configuration.report)
     files_analysis = analyze_files(
         root, files, state.struct_counts, state.diagnostics, state.sql_sources,
-        state.hlsl_sources, state.positional_initializers)
+        state.hlsl_sources, state.positional_initializers;
+        julia_file_facts=state.julia_file_facts)
     statistics = calculate_repository_statistics(files_analysis, state.functions)
     nested_files = run_repository_extension_phase!(
         state, root, files, configuration, files_analysis, statistics)
@@ -778,6 +766,8 @@ function repository_analysis_state()
             Union{Nothing, OdinInitializerRegisterEvidence}}(nothing),
         sql_sources=Dict{String, SQLSourceEvidence}(),
         hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}(),
+        julia_file_facts=Dict{String, JuliaEngine.JuliaFileFacts}(),
+        julia_modules=JuliaEngine.JuliaModuleDefinition[],
         sqlite_validation=Ref(empty_sqlite_validation()),
         extension_results=ExtensionResult[],
         odin_builds=OdinBuildAnalysis[],
@@ -799,7 +789,8 @@ function run_language_analysis!(state, root, files, configuration, progress)
         state.import_bindings, state.references, state.include_edges,
         state.declarations, root, files, configuration))
     append!(state.interop_pairs, pair_interop_signatures(state.interop_signatures))
-    JuliaEngine.resolve_dependencies!(state.dependencies, root, files)
+    JuliaEngine.resolve_dependencies!(
+        state.dependencies, root, files; definitions=state.julia_modules)
     run_architecture_analysis!(state, configuration)
     run_call_graph_analysis!(state, configuration)
     run_duplicate_code_analysis!(state, configuration)
@@ -808,7 +799,7 @@ function run_language_analysis!(state, root, files, configuration, progress)
     run_test_coverage_analysis!(state, root, configuration)
     language_files = analyze_files(
         root, files, state.struct_counts, state.diagnostics, state.sql_sources,
-        state.hlsl_sources)
+        state.hlsl_sources; julia_file_facts=state.julia_file_facts)
     language_statistics = calculate_repository_statistics(
         language_files, state.functions)
     run_language_extension_phase!(
@@ -939,7 +930,8 @@ function analyze_files(
     root, files, struct_counts, diagnostics,
     sql_sources=Dict{String, SQLSourceEvidence}(),
     hlsl_sources=Dict{String, HLSLEngine.SourceEvidence}(),
-    positional_initializers=Dict{String, OdinPositionalCounts}())
+    positional_initializers=Dict{String, OdinPositionalCounts}();
+    julia_file_facts=nothing)
     return map(files) do path
         source = read(path, String)
         relative_path = replace(relpath(path, root), '\\' => '/')
@@ -953,13 +945,23 @@ function analyze_files(
                 HLSLEngine.analyze(source)
             end : nothing
         parsed = source_parsed(relative_path, language, diagnostics)
-        struct_count = language == "julia" && parsed ?
-            JuliaEngine.struct_count(source) : get(struct_counts, relative_path, 0)
+        julia_facts = language == "julia" && parsed ?
+            cached_julia_file_facts(relative_path, source, julia_file_facts) : nothing
+        struct_count = julia_facts === nothing ? get(struct_counts, relative_path, 0) :
+            julia_facts.struct_count
         analyze_file(
             relative_path, path, source, language, parsed, struct_count;
             sql, hlsl,
-            positional_initializers=get(positional_initializers, relative_path, nothing))
+            positional_initializers=get(positional_initializers, relative_path, nothing),
+            julia_documentation_lines=julia_facts === nothing ? nothing :
+                julia_facts.documentation_lines)
     end
+end
+
+"""Reuse repository Julia facts or compute both statistics from one standalone parse."""
+function cached_julia_file_facts(path, source, facts)
+    facts !== nothing && haskey(facts, path) && return facts[path]
+    return JuliaEngine.file_facts(JuliaEngine.file_context(path, source))
 end
 
 """Return line and declaration totals for one source file."""
@@ -967,7 +969,8 @@ function analyze_file(
     path, filesystem_path, source, language, parsed, struct_count;
     sql::Union{Nothing, SQLSourceEvidence}=nothing,
     hlsl::Union{Nothing, HLSLEngine.SourceEvidence}=nothing,
-    positional_initializers::Union{Nothing, OdinPositionalCounts}=nothing)
+    positional_initializers::Union{Nothing, OdinPositionalCounts}=nothing,
+    julia_documentation_lines=nothing)
     if language == "hlsl"
         evidence = hlsl === nothing ? HLSLEngine.analyze(source) : hlsl
         return lexical_file_analysis(path, language, evidence, false)
@@ -983,7 +986,7 @@ function analyze_file(
     content_lines = @view lines[1:physical_lines]
     line_counts = file_line_counts(
         filesystem_path, source, lines, content_lines,
-        physical_lines, language, parsed)
+        physical_lines, language, parsed; julia_documentation_lines)
     return FileAnalysis(
         path,
         language;
@@ -1028,12 +1031,14 @@ end
 
 """Classify physical source lines as blank, comment, or code."""
 function file_line_counts(
-    path, source, lines, content_lines, physical_lines, language, parsed)
+    path, source, lines, content_lines, physical_lines, language, parsed;
+    julia_documentation_lines=nothing)
     blank_lines = count(line -> isempty(strip(line)), content_lines)
     comment_line_numbers = source_comment_lines(path, lines)
     language == "julia" && parsed && union!(
         comment_line_numbers,
-        JuliaEngine.documentation_comment_lines(source))
+        julia_documentation_lines === nothing ?
+            JuliaEngine.documentation_comment_lines(source) : julia_documentation_lines)
     comment_lines = count(
         line_number -> line_number in comment_line_numbers,
         1:physical_lines)
@@ -1153,6 +1158,23 @@ function rule_engine_name(rule_id, definition, extension_owner)
     rule_id == "ODIN-BUILD-FAILED" && return "odin-build"
     startswith(rule_id, "JULIA-JET-") && return "jet"
     return definition.language == "common" ? "common" : definition.language
+end
+
+# Cache the command specializations without running native checks during package loading.
+if ccall(:jl_generating_output, Cint, ()) != 0
+    precompile(main, (Vector{String},))
+    precompile(Tuple{
+        typeof(Core.kwcall),
+        NamedTuple{(:configuration,), Tuple{EffectiveSettings}},
+        typeof(check_repository),
+        String})
+    precompile(Tuple{
+        typeof(Core.kwcall),
+        NamedTuple{(:color, :warning_limit, :report_limit), Tuple{Symbol, Int, Int}},
+        typeof(write_report),
+        IOStream,
+        AnalysisReport,
+        String})
 end
 
 end

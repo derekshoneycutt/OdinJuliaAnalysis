@@ -32,6 +32,9 @@ export analyze_includes
 export analyze_import_bindings
 export analyze_interop
 export analyze_references
+export file_context
+export checked_context
+export file_facts
 export documentation_comment_lines
 export struct_count
 
@@ -48,22 +51,78 @@ const JuliaModuleDefinition = @NamedTuple begin
     depth::Int
 end
 
-"""Collect explicit parser-backed Julia declarations."""
-function analyze_declarations(path::String, source::String)
+"""One file's parsed syntax, line index, and lazily reused metric expressions."""
+struct JuliaFileContext
+    path::String
+    source::String
+    tree::JuliaSyntax.SyntaxNode
+    lines::Vector{SubString{String}}
+    offsets::Vector{Int}
+    expressions::IdDict{JuliaSyntax.SyntaxNode, Expr}
+    functions::Ref{Union{Nothing, Vector{FunctionAnalysis}}}
+end
+
+"""Compact Julia facts reused by repository statistics without retaining syntax."""
+const JuliaFileFacts = @NamedTuple begin
+    struct_count::Int
+    documentation_lines::Set{Int}
+end
+
+"""Parse one Julia file and own its temporary syntax and metric lookup lifetime."""
+function file_context(path::String, source::String)
     tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+    lines = split(source, '\n'; keepempty=true)
+    return JuliaFileContext(path, source, tree, lines, line_start_offsets(lines),
+        IdDict{JuliaSyntax.SyntaxNode, Expr}(),
+        Ref{Union{Nothing, Vector{FunctionAnalysis}}}(nothing))
+end
+
+"""Parse once and return either a file context or its configured syntax diagnostic."""
+function checked_context(path::String, source::String, configuration)
+    try
+        return file_context(path, source), Diagnostic[]
+    catch error
+        error isa JuliaSyntax.ParseError || rethrow()
+        return nothing, syntax_diagnostic(path, error, configuration)
+    end
+end
+
+"""Collect struct and docstring-line facts from a file's existing syntax tree."""
+function file_facts(context::JuliaFileContext)
+    comment_lines = Set{Int}()
+    collect_documentation_comment_lines!(
+        comment_lines, context.tree, context.lines, context.offsets)
+    return (struct_count=count_structs(context.tree), documentation_lines=comment_lines)
+end
+
+"""Return the parsed expression for one definition without reparsing its source."""
+function metric_expression(context::JuliaFileContext, node)
+    return get!(context.expressions, node) do
+        Expr(node)
+    end
+end
+
+"""Collect explicit parser-backed Julia declarations."""
+analyze_declarations(path::String, source::String) =
+    analyze_declarations(file_context(path, source))
+
+"""Collect declarations from a file's already parsed syntax."""
+function analyze_declarations(context::JuliaFileContext)
     declarations = DeclarationRecord[]
-    collect_declarations!(declarations, tree, path, offsets, String[])
+    collect_declarations!(
+        declarations, context.tree, context.path, context.offsets, String[])
     return declarations
 end
 
 """Collect canonical whole-body candidates for exact Julia clone grouping."""
-function analyze_clone_candidates(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    lines = split(source, '\n'; keepempty=true)
-    offsets = line_start_offsets(lines)
+analyze_clone_candidates(path::String, source::String) =
+    analyze_clone_candidates(file_context(path, source))
+
+"""Collect clone candidates from an already parsed file."""
+function analyze_clone_candidates(context::JuliaFileContext)
     candidates = CloneCandidate[]
-    collect_clone_candidates!(candidates, tree, path, lines, offsets)
+    collect_clone_candidates!(
+        candidates, context.tree, context.path, context.lines, context.offsets)
     return candidates
 end
 
@@ -168,11 +227,13 @@ function declaration_identifier_node(node)
 end
 
 """Collect explicit Julia import bindings that can be checked for references."""
-function analyze_import_bindings(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+analyze_import_bindings(path::String, source::String) =
+    analyze_import_bindings(file_context(path, source))
+
+"""Collect import bindings from an already parsed file."""
+function analyze_import_bindings(context::JuliaFileContext)
     bindings = ImportBinding[]
-    collect_import_bindings!(bindings, tree, path, offsets)
+    collect_import_bindings!(bindings, context.tree, context.path, context.offsets)
     return bindings
 end
 
@@ -238,11 +299,14 @@ function julia_import_local_name(node)
 end
 
 """Collect parser-visible Julia identifier references outside import statements."""
-function analyze_references(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+analyze_references(path::String, source::String) =
+    analyze_references(file_context(path, source))
+
+"""Collect identifier references from an already parsed file."""
+function analyze_references(context::JuliaFileContext)
     references = ReferenceRecord[]
-    collect_references!(references, tree, path, offsets, String[], false)
+    collect_references!(
+        references, context.tree, context.path, context.offsets, String[], false)
     return references
 end
 
@@ -276,19 +340,24 @@ function collect_references!(references, node, path, offsets, scope, excluded)
 end
 
 """Collect explicit parser-backed Julia call edges."""
-function analyze_calls(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+analyze_calls(path::String, source::String) =
+    analyze_calls(file_context(path, source))
+
+"""Collect explicit calls from an already parsed file."""
+function analyze_calls(context::JuliaFileContext)
     calls = CallEdge[]
-    collect_calls!(calls, tree, path, offsets, String[], false)
+    collect_calls!(calls, context.tree, context.path, context.offsets, String[], false)
     return calls
 end
 
 """Collect literal include targets resolved relative to their source file."""
-function analyze_includes(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
+analyze_includes(path::String, source::String) =
+    analyze_includes(file_context(path, source))
+
+"""Collect include relationships from an already parsed file."""
+function analyze_includes(context::JuliaFileContext)
     includes = IncludeEdge[]
-    collect_includes!(includes, tree, path)
+    collect_includes!(includes, context.tree, context.path)
     return includes
 end
 
@@ -386,11 +455,13 @@ function static_julia_callee(callee_node, callee_kind)
 end
 
 """Collect supported Julia C interop signatures from surface syntax."""
-function analyze_interop(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+analyze_interop(path::String, source::String) =
+    analyze_interop(file_context(path, source))
+
+"""Collect interop signatures from an already parsed file."""
+function analyze_interop(context::JuliaFileContext)
     signatures = InteropSignature[]
-    collect_interop!(signatures, tree, path, offsets)
+    collect_interop!(signatures, context.tree, context.path, context.offsets)
     return signatures
 end
 
@@ -511,11 +582,13 @@ function abi_return_types(node)
 end
 
 """Collect parser-backed Julia using and import edges."""
-function analyze_dependencies(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+analyze_dependencies(path::String, source::String) =
+    analyze_dependencies(file_context(path, source))
+
+"""Collect import edges from an already parsed file."""
+function analyze_dependencies(context::JuliaFileContext)
     dependencies = DependencyEdge[]
-    collect_dependencies!(dependencies, tree, path, offsets)
+    collect_dependencies!(dependencies, context.tree, context.path, context.offsets)
     return dependencies
 end
 
@@ -549,14 +622,9 @@ function collect_dependencies!(dependencies, node, path, offsets)
 end
 
 """Resolve Julia imports against parser-derived repository module declarations."""
-function resolve_dependencies!(dependencies, root, files)
-    definitions = JuliaModuleDefinition[]
-    for file in files
-        endswith(file, ".jl") || continue
-        source = read(file, String)
-        path = replace(relpath(file, root), '\\' => '/')
-        append!(definitions, analyze_modules(path, source))
-    end
+function resolve_dependencies!(dependencies, root, files; definitions=nothing)
+    definitions = definitions === nothing ?
+        collect_module_definitions(root, files) : definitions
     for index in eachindex(dependencies)
         edge = dependencies[index]
         edge.language == "julia" || continue
@@ -573,12 +641,25 @@ function resolve_dependencies!(dependencies, root, files)
     end
 end
 
-"""Collect qualified module declarations and their lexical source ranges."""
-function analyze_modules(path, source)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+"""Collect module definitions when callers do not already own file evidence."""
+function collect_module_definitions(root, files)
     definitions = JuliaModuleDefinition[]
-    collect_modules!(definitions, tree, path, offsets, String[])
+    for file in files
+        endswith(file, ".jl") || continue
+        source = read(file, String)
+        path = replace(relpath(file, root), '\\' => '/')
+        append!(definitions, analyze_modules(path, source))
+    end
+    return definitions
+end
+
+"""Collect qualified module declarations and their lexical source ranges."""
+analyze_modules(path, source) = analyze_modules(file_context(path, source))
+
+"""Collect module declarations from an already parsed file."""
+function analyze_modules(context::JuliaFileContext)
+    definitions = JuliaModuleDefinition[]
+    collect_modules!(definitions, context.tree, context.path, context.offsets, String[])
     return definitions
 end
 
@@ -663,27 +744,38 @@ function check(
     path::String,
     source::String,
     configuration::EffectiveSettings=load_settings())
-    diagnostics = check_syntax(path, source, configuration)
-    isempty(diagnostics) || return diagnostics
+    context, diagnostics = checked_context(path, source, configuration)
+    context === nothing && !isempty(diagnostics) && return diagnostics
+    context === nothing && (context = file_context(path, source))
+    return check(context, configuration)
+end
+
+"""Run checks with shared syntax and function facts for a parsed file."""
+function check(context::JuliaFileContext, configuration::EffectiveSettings)
+    path, source = context.path, context.source
+    diagnostics = Diagnostic[]
     append!(diagnostics, check_closing_parentheses(path, source, configuration))
-    append!(diagnostics, check_documentation(path, source, configuration))
-    append!(diagnostics, check_naming(path, source, configuration))
-    append!(diagnostics, check_nonconst_globals(path, source, configuration))
-    append!(diagnostics, check_const_mutable_refs(path, source, configuration))
-    append!(diagnostics, check_return_tuples(path, source, configuration))
-    append!(diagnostics, check_parameter_counts(path, source, configuration))
-    append!(diagnostics, check_declaration_order(path, source, configuration))
-    append!(diagnostics, check_behavior(path, source, configuration))
+    append!(diagnostics, check_documentation(context, configuration))
+    append!(diagnostics, check_naming(context, configuration))
+    append!(diagnostics, check_nonconst_globals(context, configuration))
+    append!(diagnostics, check_const_mutable_refs(context, configuration))
+    append!(diagnostics, check_return_tuples(context, configuration))
+    append!(diagnostics, check_parameter_counts(context, configuration))
+    append!(diagnostics, check_declaration_order(context, configuration))
+    append!(diagnostics, check_behavior(context, configuration))
     return diagnostics
 end
 
 """Report high-confidence catch, argument-mutation, and global-write behavior."""
-function check_behavior(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+check_behavior(path, source, configuration) =
+    check_behavior(file_context(path, source), configuration)
+
+"""Report behavior from an already parsed file."""
+function check_behavior(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
     collect_behavior!(
-        diagnostics, tree, path, offsets, configuration, nothing, Set{String}())
+        diagnostics, context.tree, context.path, context.offsets,
+        configuration, nothing, Set{String}())
     return diagnostics
 end
 
@@ -827,11 +919,14 @@ function append_behavior_diagnostic!(
 end
 
 """Report top-level constants and structs declared after ordinary functions."""
-function check_declaration_order(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+check_declaration_order(path, source, configuration) =
+    check_declaration_order(file_context(path, source), configuration)
+
+"""Report declaration order from an already parsed file."""
+function check_declaration_order(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
-    collect_declaration_order!(diagnostics, tree, path, offsets, configuration)
+    collect_declaration_order!(
+        diagnostics, context.tree, context.path, context.offsets, configuration)
     return diagnostics
 end
 
@@ -930,15 +1025,19 @@ function append_declaration_order_diagnostic!(
 end
 
 """Report Julia functions above the configured positional parameter maximum."""
-function check_parameter_counts(path, source, configuration)
+check_parameter_counts(path, source, configuration) =
+    check_parameter_counts(file_context(path, source), configuration)
+
+"""Report parameter counts from already computed file metrics."""
+function check_parameter_counts(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
     maximum = configuration.parameter_counts.julia_maximum
-    for item in analyze_functions(path, source)
+    for item in analyze_functions(context)
         item.parameter_count <= maximum && continue
         diagnostic = Diagnostic(
             "JULIA-PARAMETERS-FAIL",
             Ignore,
-            path,
+            context.path,
             item.start_line,
             1,
             "Julia function `$(item.name)` has $(item.parameter_count) " *
@@ -957,35 +1056,37 @@ function check_parameter_counts(path, source, configuration)
 end
 
 """Report Julia function return tuples above the configured maximum."""
-function check_return_tuples(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+check_return_tuples(path, source, configuration) =
+    check_return_tuples(file_context(path, source), configuration)
+
+"""Report return tuples using already parsed definitions and cached names."""
+function check_return_tuples(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
     collect_function_return_tuples!(
-        diagnostics, tree, path, offsets, configuration)
+        diagnostics, context.tree, context, configuration)
     return diagnostics
 end
 
 """Find return sites only within each function's own lexical body."""
-function collect_function_return_tuples!(diagnostics, node, path, offsets, configuration)
+function collect_function_return_tuples!(diagnostics, node, context, configuration)
     kind = Symbol(JuliaSyntax.kind(node))
     children = something(JuliaSyntax.children(node), ())
     if kind in (:function, :macro, :(->)) && !isempty(children)
-        name = first_measure(
-            CYCLOMATIC, String(JuliaSyntax.sourcetext(node))).name
+        name = metric_name(metric_expression(context, node))
         body = children[end]
         collect_explicit_return_tuples!(
-            diagnostics, body, path, offsets, configuration, name)
+            diagnostics, body, context.path, context.offsets, configuration, name)
         append_return_tuple_diagnostic!(
-            diagnostics, terminal_expression(body), path, offsets, configuration, name)
+            diagnostics, terminal_expression(body), context.path, context.offsets,
+            configuration, name)
         for child in children
             collect_function_return_tuples!(
-                diagnostics, child, path, offsets, configuration)
+                diagnostics, child, context, configuration)
         end
     else
         for child in children
             collect_function_return_tuples!(
-                diagnostics, child, path, offsets, configuration)
+                diagnostics, child, context, configuration)
         end
     end
 end
@@ -1047,11 +1148,14 @@ function append_return_tuple_diagnostic!(
 end
 
 """Report mutable Julia bindings declared in module or explicit global scope."""
-function check_nonconst_globals(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+check_nonconst_globals(path, source, configuration) =
+    check_nonconst_globals(file_context(path, source), configuration)
+
+"""Report mutable global bindings from an already parsed file."""
+function check_nonconst_globals(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
-    collect_nonconst_globals!(diagnostics, tree, path, offsets, :module)
+    collect_nonconst_globals!(
+        diagnostics, context.tree, context.path, context.offsets, :module)
     configured = Diagnostic[]
     for diagnostic in diagnostics
         item = configured_diagnostic(configuration, diagnostic)
@@ -1144,11 +1248,14 @@ function collect_global_bindings!(diagnostics, node, path, offsets)
 end
 
 """Report module-scope constants backed by mutable reference storage."""
-function check_const_mutable_refs(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
+check_const_mutable_refs(path, source, configuration) =
+    check_const_mutable_refs(file_context(path, source), configuration)
+
+"""Report mutable reference constants from an already parsed file."""
+function check_const_mutable_refs(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
-    collect_const_mutable_refs!(diagnostics, tree, path, offsets, :module)
+    collect_const_mutable_refs!(
+        diagnostics, context.tree, context.path, context.offsets, :module)
     configured = Diagnostic[]
     for diagnostic in diagnostics
         item = configured_diagnostic(configuration, diagnostic)
@@ -1238,20 +1345,23 @@ function append_const_ref_binding!(diagnostics, node, path, offsets)
 end
 
 """Report Julia declarations that violate configured naming conventions."""
-function check_naming(path, source, configuration)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
+check_naming(path, source, configuration) =
+    check_naming(file_context(path, source), configuration)
+
+"""Report naming from an already parsed file."""
+function check_naming(context::JuliaFileContext, configuration)
     conventions = Dict(
         convention.kind => convention
         for convention in configuration.naming.conventions
         if convention.language == :julia)
     diagnostics = Diagnostic[]
-    offsets = line_start_offsets(split(source, '\n'; keepempty=true))
-    collect_naming!(diagnostics, tree, path, offsets, conventions, :top_level)
+    collect_naming!(
+        diagnostics, context.tree, context.path, context.offsets, conventions, :top_level)
     function_convention = get(conventions, :function, nothing)
     if function_convention !== nothing && function_convention.allow_constructor_names
         type_names = Set(
             declaration.name
-            for declaration in analyze_declarations(path, source)
+            for declaration in analyze_declarations(context)
             if declaration.kind == "type")
         filter!(diagnostic ->
             diagnostic.operation != "function" ||
@@ -1406,10 +1516,14 @@ function check_name!(diagnostics, node, kind, path, offsets, conventions)
 end
 
 """Report same-name Julia function families without any attached docstring."""
-function check_documentation(path, source, configuration)
+check_documentation(path, source, configuration) =
+    check_documentation(file_context(path, source), configuration)
+
+"""Report documentation using already parsed definitions and cached metrics."""
+function check_documentation(context::JuliaFileContext, configuration)
     diagnostics = Diagnostic[]
-    functions = analyze_functions(path, source)
-    documentation = function_documentation(source)
+    functions = analyze_functions(context)
+    documentation = function_documentation(context)
     documented_names = Set(name for (name, texts) in documentation
         if any(
             text -> occursin(configuration.documentation.julia_template, text),
@@ -1425,7 +1539,7 @@ function check_documentation(path, source, configuration)
         diagnostic = Diagnostic(
             "JULIA-DOC-MISSING",
             Ignore,
-            path,
+            context.path,
             item.start_line,
             1,
             "Julia function family `$(item.name)` requires at least one " *
@@ -1444,28 +1558,30 @@ function check_documentation(path, source, configuration)
 end
 
 """Return parser-attached docstring text grouped by Julia function family."""
-function function_documentation(source)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source)
+function_documentation(source) = function_documentation(file_context("none", source))
+
+"""Return parser-attached documentation from an already parsed file."""
+function function_documentation(context::JuliaFileContext)
     documentation = Dict{String, Vector{String}}()
-    collect_function_documentation!(documentation, tree)
+    collect_function_documentation!(documentation, context.tree, context)
     return documentation
 end
 
 """Collect doc node text for directly attached named function declarations."""
-function collect_function_documentation!(documentation, node)
+function collect_function_documentation!(documentation, node, context)
     children = something(JuliaSyntax.children(node), ())
     if Symbol(JuliaSyntax.kind(node)) == :doc && length(children) >= 2
         declaration = unwrap_documented_function(last(children))
         if declaration !== nothing
-            name = function_family_name(declaration)
+            name = function_family_name(context, declaration)
             text = documentation_text(first(children))
             push!(get!(documentation, name, String[]), text)
         end
-        collect_function_documentation!(documentation, last(children))
+        collect_function_documentation!(documentation, last(children), context)
         return
     end
     for child in children
-        collect_function_documentation!(documentation, child)
+        collect_function_documentation!(documentation, child, context)
     end
 end
 
@@ -1506,46 +1622,50 @@ function check_syntax(
         return Diagnostic[]
     catch error
         error isa JuliaSyntax.ParseError || rethrow()
-        diagnostic = Diagnostic(
-            "JULIA-SYNTAX",
-            Ignore,
-            path,
-            1,
-            1,
-            sprint(showerror, error),
-            nothing,
-            nothing,
-            "julia-syntax")
-        configured = configured_diagnostic(configuration, diagnostic)
-        return configured === nothing ? Diagnostic[] : [configured]
+        return syntax_diagnostic(path, error, configuration)
     end
 end
 
+"""Return the configured syntax diagnostic, preserving disabled-rule behavior."""
+function syntax_diagnostic(path, error, configuration)
+    diagnostic = Diagnostic(
+        "JULIA-SYNTAX", Ignore, path, 1, 1, sprint(showerror, error),
+        nothing, nothing, "julia-syntax")
+    configured = configured_diagnostic(configuration, diagnostic)
+    return configured === nothing ? Diagnostic[] : [configured]
+end
+
 """Return parser-backed measurements for every Julia function-like definition."""
-function analyze_functions(path::String, source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source; filename=path)
-    lines = split(source, '\n'; keepempty=true)
-    offsets = line_start_offsets(lines)
+analyze_functions(path::String, source::String) =
+    analyze_functions(file_context(path, source))
+
+"""Return cached parser-backed function metrics for an already parsed file."""
+function analyze_functions(context::JuliaFileContext)
+    cached = context.functions[]
+    cached !== nothing && return cached
     functions = FunctionAnalysis[]
-    collect_functions!(functions, tree, path, source, lines, offsets, false)
+    collect_functions!(functions, context.tree, context, false)
+    context.functions[] = functions
     return functions
 end
 
 """Return nonblank source lines occupied only by attached Julia docstrings."""
-function documentation_comment_lines(source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source)
-    lines = split(source, '\n'; keepempty=true)
-    offsets = line_start_offsets(lines)
+documentation_comment_lines(source::String) =
+    documentation_comment_lines(file_context("none", source))
+
+"""Return docstring-only lines from an already parsed file."""
+function documentation_comment_lines(context::JuliaFileContext)
     comment_lines = Set{Int}()
-    collect_documentation_comment_lines!(comment_lines, tree, lines, offsets)
+    collect_documentation_comment_lines!(
+        comment_lines, context.tree, context.lines, context.offsets)
     return comment_lines
 end
 
 """Return the number of parser-backed Julia struct declarations."""
-function struct_count(source::String)
-    tree = JuliaSyntax.parseall(JuliaSyntax.SyntaxNode, source)
-    return count_structs(tree)
-end
+struct_count(source::String) = struct_count(file_context("none", source))
+
+"""Return the struct count from an already parsed file."""
+struct_count(context::JuliaFileContext) = count_structs(context.tree)
 
 """Count struct nodes recursively, including mutable struct declarations."""
 function count_structs(node)
@@ -1597,44 +1717,41 @@ function metric_line_for_offset(offsets, byte_offset)
 end
 
 """Collect named function metrics while preserving docstring attachment state."""
-function collect_functions!(results, node, path, source, lines, offsets, documented)
+function collect_functions!(results, node, context, documented)
     node_kind = Symbol(JuliaSyntax.kind(node))
     node_children = JuliaSyntax.children(node)
     children = something(node_children, ())
     if node_kind == :doc
         length(children) >= 2 && collect_functions!(
-            results, children[end], path, source, lines, offsets, true)
+            results, children[end], context, true)
         return
     elseif node_kind in (:function, :macro, :(->)) && node_children !== nothing
-        push!(results, function_analysis(
-            node, path, source, lines, offsets, documented))
+        push!(results, function_analysis(node, context, documented))
     end
     for child in children
-        collect_functions!(results, child, path, source, lines, offsets, false)
+        collect_functions!(results, child, context, false)
     end
 end
 
 """Build one metric record using CodeComplexity as the scoring authority."""
-function function_analysis(node, path, source, lines, offsets, documented)
+function function_analysis(node, context, documented)
     children = JuliaSyntax.children(node)
     body = last(children)
-    start_line = metric_line_for_offset(offsets, JuliaSyntax.first_byte(node))
-    end_line = metric_line_for_offset(offsets, JuliaSyntax.last_byte(node))
-    definition_source = String(JuliaSyntax.sourcetext(node))
-    cyclomatic = first_measure(CYCLOMATIC, definition_source)
-    cognitive = first_measure(COGNITIVE, definition_source)
+    start_line = metric_line_for_offset(context.offsets, JuliaSyntax.first_byte(node))
+    end_line = metric_line_for_offset(context.offsets, JuliaSyntax.last_byte(node))
+    expression = metric_expression(context, node)
     parameter_count = positional_parameter_count(node)
-    executable = body_executable_lines(body, path, lines, offsets)
+    executable = body_executable_lines(body, context.path, context.lines, context.offsets)
     return FunctionAnalysis(
-        path,
+        context.path,
         "julia",
-        cyclomatic.name;
+        metric_name(expression);
         start_line,
         end_line,
         executable_lines=executable,
         parameter_count,
-        cyclomatic_complexity=cyclomatic.value,
-        cognitive_complexity=cognitive.value,
+        cyclomatic_complexity=measure_code(CYCLOMATIC, expression),
+        cognitive_complexity=measure_code(COGNITIVE, expression),
         documented)
 end
 
@@ -1667,20 +1784,34 @@ function named_signature_parameter_count(signature)
         Iterators.drop(children, 1))
 end
 
-"""Return the outer definition measurement from a function-like source span."""
-function first_measure(metric, source)
-    measurements = measure_report(metric, source)
-    isempty(measurements) && error(
-        "CodeComplexity did not recognize a Julia function-like definition")
-    return first(measurements)
+"""Return CodeComplexity's public naming convention for a function-like expression."""
+function metric_name(expression)::String
+    expression.head == :(->) && return "<anonymous>"
+    expression.head == :macro && return "@" * metric_identifier(expression.args[1])
+    return metric_identifier(expression.args[1])
+end
+
+"""Extract a metric identifier without reparsing a definition's source."""
+function metric_identifier(expression)::String
+    expression isa Symbol && return string(expression)
+    expression isa Expr || return "unknown"
+    head = expression.head
+    head in (:call, :where, :curly, :(::)) && !isempty(expression.args) &&
+        return metric_identifier(first(expression.args))
+    if head == :. && length(expression.args) >= 2
+        field = expression.args[2]
+        field isa QuoteNode || return "unknown"
+        return metric_identifier(expression.args[1]) * "." * string(field.value)
+    end
+    return "unknown"
 end
 
 """Return the normalized family name for one function-like definition span.
 
 CodeComplexity reports macro definitions with a leading `@`, but docstrings attach to
 the bare identifier, so the `@` is stripped to align the family name with its docs."""
-function function_family_name(node)
-    raw = first_measure(CYCLOMATIC, String(JuliaSyntax.sourcetext(node))).name
+function function_family_name(context, node)
+    raw = metric_name(metric_expression(context, node))
     return startswith(raw, "@") ? raw[2:end] : raw
 end
 

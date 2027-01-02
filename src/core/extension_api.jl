@@ -38,7 +38,20 @@ invoke_extension_api_version(extension) =
 invoke_extension_rules(extension) = Base.invokelatest(extension_rules, extension)
 
 """Invoke a potentially settings-loaded extension phase method."""
-invoke_extension_phases(extension) = Base.invokelatest(extension_phases, extension)
+function invoke_extension_phases(extension)::Set{AnalysisPhase}
+    phases = Base.invokelatest(extension_phases, extension)
+    phases isa Set{AnalysisPhase} && return phases
+    id = invoke_extension_id(extension)
+    applicable(iterate, phases) || throw(ArgumentError(
+        "extension $id must return an iterable of analysis phases"))
+    normalized = Set{AnalysisPhase}()
+    for phase in phases
+        phase isa AnalysisPhase || throw(ArgumentError(
+            "extension $id declares an unsupported phase"))
+        push!(normalized, phase)
+    end
+    return normalized
+end
 
 """Invoke a potentially settings-loaded extension dependency method."""
 invoke_extension_dependencies(extension) =

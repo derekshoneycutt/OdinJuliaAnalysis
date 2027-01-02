@@ -1543,8 +1543,7 @@ positional_qualifier_scope :: proc(
         #partial switch _ in parent.derived {
         case ^ast.Block_Stmt, ^ast.File, ^ast.If_Stmt, ^ast.When_Stmt,
              ^ast.For_Stmt, ^ast.Range_Stmt, ^ast.Case_Clause,
-             ^ast.Switch_Stmt,
-             ^ast.Type_Switch_Stmt, ^ast.Unroll_Range_Stmt:
+             ^ast.Switch_Stmt, ^ast.Type_Switch_Stmt:
             return parent
         }
     }
@@ -1680,8 +1679,8 @@ positional_index_range :: proc(
 
 // Index unrolled range variables without exposing them to the range expression.
 positional_index_unroll_range :: proc(
-    index: ^Positional_Index, statement: ^ast.Unroll_Range_Stmt) {
-    for name in ([2]^ast.Expr{statement.val0, statement.val1}) {
+    index: ^Positional_Index, statement: ^ast.Range_Stmt) {
+    for name in statement.vals {
         positional_bind_name(index, name, {})
         identifier, valid := identifier_name(name)
         if valid {
@@ -1728,9 +1727,11 @@ visit_positional_index :: proc(
         }
         positional_index_parameter(index, item)
     case ^ast.Range_Stmt:
-        positional_index_range(index, item)
-    case ^ast.Unroll_Range_Stmt:
-        positional_index_unroll_range(index, item)
+        if item.unroll {
+            positional_index_unroll_range(index, item)
+        } else {
+            positional_index_range(index, item)
+        }
     case ^ast.Using_Stmt:
         positional_index_using(index, node)
     }

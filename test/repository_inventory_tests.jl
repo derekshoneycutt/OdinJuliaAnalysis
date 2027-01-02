@@ -19,6 +19,7 @@ function settings_with_reviewed_imports(policies)
     roots = CallRootSettings(base.call_roots.entry_points, policies)
     replaced = AnalysisSettings(
         (name == :odin_build ? OdinBuildSettings(OdinBuildTarget[]) :
+            name == :jet ? JetSettings(JetEntryPoint[]) :
             name == :call_roots ? roots : getfield(base, name)
             for name in names)...)
     return OdinJuliaAnalysis.validate_settings(replaced)
@@ -605,7 +606,7 @@ end
         relative_path = "app.jl"
         files = OdinJuliaAnalysis.analyze_files(
             root, [path], Dict{String, Int}(), Diagnostic[])
-        outer = FunctionAnalysis(
+        outer = OdinJuliaAnalysis.FunctionAnalysis(
             relative_path,
             "julia",
             "outer";
@@ -616,7 +617,7 @@ end
             cyclomatic_complexity=1,
             cognitive_complexity=nothing,
             documented=true)
-        inner = FunctionAnalysis(
+        inner = OdinJuliaAnalysis.FunctionAnalysis(
             relative_path,
             "julia",
             "inner";
@@ -632,7 +633,7 @@ end
             nothing, 2, 1)
         nested = OdinJuliaAnalysis.nest_analysis_files(
             files,
-            FunctionAnalysis[outer, inner];
+            OdinJuliaAnalysis.FunctionAnalysis[outer, inner];
             declarations=DeclarationRecord[declaration])
 
         nested_file = only(nested)
@@ -643,12 +644,13 @@ end
         @test nested_inner.declarations == DeclarationRecord[declaration]
 
         index = OdinJuliaAnalysis.analysis_hierarchy_index(
-            FunctionAnalysis[outer, inner])
+            OdinJuliaAnalysis.FunctionAnalysis[outer, inner])
         @test OdinJuliaAnalysis.owning_function_index(
-            FunctionAnalysis[outer, inner], index, relative_path, 2) ==
+            OdinJuliaAnalysis.FunctionAnalysis[outer, inner], index, relative_path, 2) ==
             findfirst(item -> item.name == "inner", (outer, inner))
         @test OdinJuliaAnalysis.owning_function_index(
-            FunctionAnalysis[outer, inner], index, "missing.jl", 1) === nothing
+            OdinJuliaAnalysis.FunctionAnalysis[outer, inner], index,
+            "missing.jl", 1) === nothing
     end
 end
 

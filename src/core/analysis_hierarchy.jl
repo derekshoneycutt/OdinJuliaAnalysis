@@ -87,7 +87,11 @@ function nest_analysis_files(
         hierarchy_index,
         interop_signatures,
         interop_pairs)
+    return nest_file_evidence(files, functions, function_evidence, file_evidence)
+end
 
+"""Group nested function evidence by file and publish the canonical file hierarchy."""
+function nest_file_evidence(files, functions, function_evidence, file_evidence)
     nested_functions = [nested_function(item, function_evidence[index])
         for (index, item) in enumerate(functions)]
     nested_functions_by_path = Dict{String, Vector{FunctionAnalysis}}()

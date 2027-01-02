@@ -71,8 +71,8 @@ Naming policy is checked separately from this classification.
 | Analysis schema | `4.12.0` |
 | Source statistics schema | `2.0.0` |
 | Extension API | `2.0.0` |
-| Native Odin schema | `3.20.0` |
-| Native Odin engine | `0.22.0` |
+| Native Odin schema | `3.21.0` |
+| Native Odin engine | `0.26.0` |
 | Julia compatibility | `1.12` |
 | Built-in rules | 88 |
 | Source types | `.jl`, `.odin`, `.md`, `.sql`, `.hlsl`, `.hlsli` |
@@ -232,6 +232,11 @@ flowchart LR
 The Julia package owns orchestration and policy. The native Odin executable owns
 parser-backed Odin facts. Engines do not independently decide the final process result;
 they contribute canonical diagnostics and status records to one report.
+
+The private Odin-to-Julia protocol defaults to framed binary evidence with
+file-local string interning. Set `EUCLID_ODIN_ANALYSIS_FORMAT=json` to use the
+JSON fallback; public `--format=json` reports are unchanged. The native executable
+defaults to JSON for direct callers and accepts `ODIN_ENGINE_FORMAT=binary`.
 
 ### Analysis Pipeline
 
@@ -1458,6 +1463,11 @@ Run the package regression suite:
 ```sh
 julia --project=. -e 'using Pkg; Pkg.test()'
 ```
+
+Julia precompiles the analyzer command specializations when the package cache is
+generated. The first check after analyzer source or dependency changes can take
+longer; later fresh processes reuse that cache. To warm it explicitly, run
+`julia --project=. -e 'using Pkg; Pkg.precompile()'`.
 
 Run the native Odin engine tests directly:
 

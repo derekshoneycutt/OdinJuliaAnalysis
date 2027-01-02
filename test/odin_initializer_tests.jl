@@ -738,9 +738,14 @@ end
                 point: shape.Point = {5, 6}
             }
         }
+        unroll_shadow :: proc() {
+            #unroll for shape in 0..<1 {
+                point: shape.Point = {7, 8}
+            }
+        }
         local :: proc() {
             shape: rawptr
-            shape.take({7, 8})
+            shape.take({9, 10})
         }
         """)
         shadow_result = OdinJuliaAnalysis.OdinEngine.analyze(
@@ -748,7 +753,7 @@ end
         shadow_counts =
             shadow_result.positional_initializers["caller/shadow.odin"]
         @test (shadow_counts.structs, shadow_counts.non_structs,
-            shadow_counts.unresolved) == (0, 0, 4)
+            shadow_counts.unresolved) == (0, 0, 5)
     end
 end
 
